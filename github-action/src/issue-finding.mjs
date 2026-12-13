@@ -1,8 +1,11 @@
 import { execFileSync } from 'node:child_process';
 
+import { createHash } from 'node:crypto';
+import { readFileSync, lstatSync } from 'node:fs';
+import path from 'node:path';
+
 const checkId = /^check-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sourcePath = /^[\w.-]+(?:\/[\w.-]+)*$/;
-const sha256 = /^[a-f0-9]{64}$/;
 
 function parse(text) {
   try {
@@ -37,41 +40,67 @@ function facts(value) {
   );
 }
 
-function nativeReproduction(report, ref, repository) {
-  if (typeof ref !== 'string' || !checkId.test(ref)) return undefined;
-  const section =
-    report.split('\n## Execution Observations\n')[1]?.split('\n## ')[0] ?? '';
-  for (const match of section.matchAll(
-    /^ {4}(\{[^\n]+\})\n((?: {4}[^\n]*(?:\n|$))+)/gm,
-  )) {
-    const binding = parse(match[1]);
-    if (
-      binding?.receipt !== ref ||
-      typeof binding.receiptSha256 !== 'string' ||
-      !sha256.test(binding.receiptSha256) ||
-      !Number.isInteger(binding.exitCode) ||
-      !Array.isArray(binding.sourceVersions) ||
-      !binding.sourceVersions.some(
-        (source) =>
-          source?.repoKey === repository.repoKey &&
-          source.baseSha === repository.baseSha,
-      )
-    )
-      continue;
-    const output = parse(match[2]);
-    if (!shortText(output?.input, 240) || !facts(output.expected) ||
-        !facts(output.actual) ||
-        !Object.keys(output.expected).every((key) => Object.hasOwn(output.actual, key)) ||
-        !Object.entries(output.expected).some(([key, value]) => output.actual[key] !== value))
-      return undefined;
-    return {
-      origin: 'analysis',
-      input: output.input,
-      expected: output.expected,
-      actual: output.actual,
-      exitCode: binding.exitCode,
-    };
+function nativeReproduction(report, ref, repository, directory) {
+  if (!directory || typeof ref !== 'string' || !checkId.test(ref)) return;
+  const observations = report
+    .split('\n## Execution Observations\n')[1]
+    ?.split('\n## ')[0];
+  const section = observations?.split(
+    '\n### Execution Receipt `' + ref + '`\n',
+  )[1];
+  const link =
+    /^\n\[Raw receipt\]\(\.\/(evidence-\d+-check-[a-f0-9-]+\.record\.json)\) · SHA-256 `([a-f0-9]{64})`\n\nExit code `(-?\d+)` · Tool `run_check`\n/.exec(
+      section ?? '',
+    );
+  if (!link || !link[1].endsWith('-' + ref + '.record.json')) return;
+  let record;
+  try {
+    const file = path.join(directory, link[1]);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 2 * 1024 * 1024)
+      return;
+    const bytes = readFileSync(file);
+    if (createHash('sha256').update(bytes).digest('hex') !== link[2]) return;
+    record = JSON.parse(bytes);
+  } catch {
+    return;
   }
+  if (
+    record?.artifactRef !== ref ||
+    record.exitCode !== Number(link[3]) ||
+    record.signal !== null ||
+    record.stopReason !== null ||
+    record.spawnError !== null ||
+    record.outputTruncated !== false ||
+    record.script?.postExecutionIntegrity !== 'unchanged' ||
+    !Array.isArray(record.sourceVersions) ||
+    !record.sourceVersions.some(
+      (source) =>
+        source?.repoKey === repository.repoKey &&
+        source.baseSha === repository.baseSha,
+    )
+  )
+    return;
+  const output = parse(record.stdout);
+  if (
+    !shortText(output?.input, 240) ||
+    !facts(output.expected) ||
+    !facts(output.actual) ||
+    !Object.keys(output.expected).every((key) =>
+      Object.hasOwn(output.actual, key),
+    ) ||
+    !Object.entries(output.expected).some(
+      ([key, value]) => output.actual[key] !== value,
+    )
+  )
+    return;
+  return {
+    origin: 'analysis',
+    input: output.input,
+    expected: output.expected,
+    actual: output.actual,
+    exitCode: record.exitCode,
+  };
 }
 
 function verifySource(source, repository, workspace, expectedLine) {
@@ -149,9 +178,18 @@ function interventionCause(reproduction, repository, workspace) {
   };
 }
 
-export function verifyWorkflowIntervention(reproduction, repository, workspace) {
-  if (reproduction?.intervention && !interventionCause(reproduction, repository, workspace))
-    throw Error('The reproduction receipt intervention does not match its source line at the fixed commit.');
+export function verifyWorkflowIntervention(
+  reproduction,
+  repository,
+  workspace,
+) {
+  if (
+    reproduction?.intervention &&
+    !interventionCause(reproduction, repository, workspace)
+  )
+    throw Error(
+      'The reproduction receipt intervention does not match its source line at the fixed commit.',
+    );
 }
 
 export function issueFinding(
@@ -159,33 +197,43 @@ export function issueFinding(
   repository,
   workspace,
   workflowReproduction,
+  evidenceDirectory,
 ) {
   const text = String(report ?? '').replace(/\r\n/g, '\n');
   // The host indents all ACP output. Only read the entry handoff section.
-  const entry = text.split('\n### Entry Session Review\n')[1]?.split(/\n### /)[0] ?? '';
+  const entry =
+    text.split('\n### Entry Session Review\n')[1]?.split(/\n### /)[0] ?? '';
   const blocks = [
     ...entry.matchAll(
       /^ {4}```bug-rca-finding[ \t]*\n((?: {4}[^\n]*\n){1,48}) {4}```[ \t]*$/gm,
     ),
   ];
   const candidate = parse(blocks.at(-1)?.[1]);
-  const workflowMismatch = workflowReproduction?.status === 'observed' &&
+  const workflowMismatch =
+    workflowReproduction?.status === 'observed' &&
     Object.entries(workflowReproduction.expected).some(
       ([key, value]) => workflowReproduction.actual[key] !== value,
     );
   const reproduction = workflowMismatch
     ? { ...workflowReproduction, origin: 'workflow' }
-    : nativeReproduction(text, candidate?.receipt, repository);
+    : nativeReproduction(
+        text,
+        candidate?.receipt,
+        repository,
+        evidenceDirectory,
+      );
   const outcomes = {
     observed: 'No difference was observed.',
     preparation_failed: 'Project preparation failed.',
     not_executed: 'The reproduction did not run.',
     execution_failed: 'Execution produced no complete structured observation.',
   };
-  const workflowOutcome = !workflowMismatch && workflowReproduction
-    ? [outcomes[workflowReproduction.status], workflowReproduction.reason]
-      .filter(Boolean).join(' ')
-    : undefined;
+  const workflowOutcome =
+    !workflowMismatch && workflowReproduction
+      ? [outcomes[workflowReproduction.status], workflowReproduction.reason]
+          .filter(Boolean)
+          .join(' ')
+      : undefined;
   const sources =
     Array.isArray(candidate?.sources) && candidate.sources.length <= 3
       ? candidate.sources.map((source) =>
@@ -206,7 +254,10 @@ export function issueFinding(
       ? { text: candidate.cause, sources, baseSha: repository.baseSha }
       : undefined;
   const cause =
-    interventionCause(workflowMismatch ? workflowReproduction : undefined, repository, workspace) ??
-    candidateCause;
+    interventionCause(
+      workflowMismatch ? workflowReproduction : undefined,
+      repository,
+      workspace,
+    ) ?? candidateCause;
   return { reproduction, cause, workflowOutcome };
 }

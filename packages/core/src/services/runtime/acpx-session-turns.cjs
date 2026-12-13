@@ -1,20 +1,15 @@
 const { randomUUID } = require('node:crypto');
 const {
   bounded,
-  matches,
-  uuid,
   iso,
   maxReport,
   RunFailure,
 } = require('./acpx-session-shared.cjs');
 
-const agent = 'rca';
-
 function createSessionTurns({
   getRuntime,
   task,
   config,
-  context,
   workspace,
   sessions,
   manifest,
@@ -31,7 +26,7 @@ function createSessionTurns({
     check();
     const handle = await getRuntime().ensureSession({
       sessionKey,
-      agent,
+      agent: config.adapter ? 'rca' : config.agent,
       mode,
       ...(cwd ? { cwd } : {}),
       sessionOptions: { model: task.model },
@@ -54,31 +49,6 @@ function createSessionTurns({
   async function begin({ sessionKey, name }) {
     const cwd = workspace;
     const { handle, sessionId } = await ensure(sessionKey, 'persistent', cwd);
-    if (config.agent !== 'codex' && !context.executionPolicy.policy.testSelection) {
-      try {
-        await getRuntime().setMode({
-          handle,
-          mode: 'bypassPermissions',
-          signal,
-          assertActive: check,
-        });
-      } catch (error) {
-        if (
-          config.useDefault ||
-          (error.code !== 'ACP_BACKEND_UNSUPPORTED_CONTROL' &&
-            !/unsupported|not supported|not implemented|method not found|does not (?:support|advertise)|unavailable|unknown mode/i.test(
-              error.message,
-            ))
-        )
-          throw error;
-      }
-    }
-    check();
-    if (!matches(uuid, sessionId) && config.useDefault && config.agent === 'claude')
-      throw new RunFailure(
-        'acpx_session_invalid',
-        'Claude ACP adapter returned an invalid session UUID',
-      );
     const entry = {
       sessionKey,
       sessionId,
@@ -188,8 +158,6 @@ function createSessionTurns({
   function start(session, prompt) {
     const { entry, handle } = session;
     if (config.scopeInstruction) prompt += '\n\n' + config.scopeInstruction;
-    if (config.entryScopeInstruction)
-      prompt += '\n\n' + config.entryScopeInstruction;
     const turnId = randomUUID();
     session.turnId = turnId;
     entry.turns++;
@@ -240,4 +208,4 @@ function createSessionTurns({
   return { ensure, begin, turnOutput, start };
 }
 
-module.exports = { agent, createSessionTurns };
+module.exports = { createSessionTurns };

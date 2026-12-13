@@ -92,7 +92,6 @@ test("remote build requires a host and sends only Dockerfile inputs", () => {
     assert.equal(remoteCalls.length, 6);
     assert.ok(remoteCalls.every((call) => call.includes(" -- " + host + " ")));
     assert.match(commands, /--file Dockerfile --build-arg ACPX_REFRESH=\d+-\d+ --build-arg DEBIAN_MIRROR=/);
-    assert.doesNotMatch(commands, /CLAUDE_CODE_VERSION/);
     assert.match(commands, /-t bug-rca-sandbox:acpx/);
     const refreshes = [...commands.matchAll(/--build-arg ACPX_REFRESH=(\d+-\d+)/g)].map((match) => match[1]);
     assert.equal(refreshes.length, 2);
@@ -121,32 +120,24 @@ test("sandbox image resolves ACP and browser tooling from the same install", () 
   const pkg = JSON.parse(readFileSync(new URL("./acpx/package.json", import.meta.url), "utf8"));
   const lock = JSON.parse(readFileSync(new URL("./acpx/package-lock.json", import.meta.url), "utf8"));
   assert.deepEqual(lock.packages[""].dependencies, pkg.dependencies);
-  assert.ok(!lock.packages["node_modules/@zed-industries/claude-agent-acp"]);
   for (const name of [
     "acpx",
-    "@agentclientprotocol/claude-agent-acp",
-    "@agentclientprotocol/codex-acp",
-    "@anthropic-ai/claude-code",
-    "@openai/codex",
     "@modelcontextprotocol/sdk",
   ]) {
     assert.equal(pkg.dependencies[name], "latest");
     assert.match(lock.packages["node_modules/" + name].version, /^\d+\.\d+\.\d+$/);
   }
-  assert.ok(lock.packages["node_modules/@openai/codex-linux-x64"]);
 
   const dockerfile = readFileSync(new URL("./Dockerfile", import.meta.url), "utf8");
   assert.match(dockerfile, /COPY acpx\/package\.json acpx\/package-lock\.json \/opt\/rca\/acpx\//);
   assert.match(dockerfile, /npm ci --prefix \/opt\/rca\/acpx/);
   assert.match(dockerfile, /npm install --prefix \/opt\/rca\/acpx --package-lock-only --save-exact/);
   assert.match(dockerfile, /ARG ACPX_REFRESH\s+RUN test -n "\$ACPX_REFRESH"/);
-  assert.match(dockerfile, /npm install[^\n]*--prefer-online[^]*\bacpx@latest\b[^]*@agentclientprotocol\/claude-agent-acp@latest[^]*@agentclientprotocol\/codex-acp@latest[^]*@anthropic-ai\/claude-code@latest[^]*@openai\/codex@latest[^]*@modelcontextprotocol\/sdk@latest[^]*&& npm ci/);
-  assert.doesNotMatch(dockerfile, /CLAUDE_CODE_VERSION|MCP_SDK_VERSION/);
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@modelcontextprotocol/sdk', 'acpx']);
+  assert.ok(dockerfile.includes('acpx@latest @modelcontextprotocol/sdk@latest'));
+  assert.doesNotMatch(dockerfile, /npm install -g|npx |--omit=optional/);
   assert.match(dockerfile, /NODE_PATH=\/opt\/rca\/acpx\/node_modules/);
-  assert.match(dockerfile, /node_modules\/\.bin\/claude \/usr\/local\/bin\/claude/);
-  assert.match(dockerfile, /node_modules\/\.bin\/codex \/usr\/local\/bin\/codex/);
   assert.match(dockerfile, /node_modules\/\.bin\/playwright install --with-deps chromium/);
-  assert.doesNotMatch(dockerfile, /npm install -g|npx |claude-mcp\.json|CLAUDE_CONFIG_DIR|--omit=optional/);
   assert.match(dockerfile, /--cache \/tmp\/rca-acpx-npm-cache/);
   assert.match(dockerfile, /npm_config_store_dir=\/workspace\/\.rca\/runtime\/pnpm-store/);
   assert.match(dockerfile, /npm ci --prefix \/opt\/rca\/acpx[^]*ENV NODE_PATH=[^]*npm_config_ignore_scripts=true/);

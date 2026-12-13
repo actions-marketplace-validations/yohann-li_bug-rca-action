@@ -1,3 +1,4 @@
+const { collaboration } = require('./adapter-events.cjs');
 // Executes bounded Node checks and records observations, never semantic verdicts.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -144,6 +145,16 @@ async function runProjectPlan({ context, selection, signal, onTestAdmission, env
     limitations: ['Coverage is operator-declared. Assess exit status alongside structured observations.'],
   });
 }
+function checkEnvironment(folder) {
+  const tmp = path.join(folder, 'tmp');
+  const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  if (process.platform === 'win32') {
+    for (const key of ['SystemRoot', 'WINDIR'])
+      if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
+}
+
 async function handle({directory,context,name,args,onTestAdmission,signal,env: runtimeEnv,runIsolated}) {
   if (!isExecutionPolicySnapshot(context.executionPolicy))
     throw Error('Invalid execution policy snapshot; configure the operator policy');
@@ -187,20 +198,14 @@ async function handle({directory,context,name,args,onTestAdmission,signal,env: r
   const snapshot=path.join(root,'check-'+id+'.script'+path.extname(script));
   fs.writeFileSync(snapshot,content,{flag:'wx',mode:0o400});
   fs.mkdirSync(path.join(folder,'tmp'),{mode:0o700});
-  const env={TMPDIR:path.join(folder,'tmp'),TEMP:path.join(folder,'tmp'),TMP:path.join(folder,'tmp')};
-  if(process.platform==='win32')for(const key of ['SystemRoot','WINDIR'])if(process.env[key])env[key]=process.env[key];
+  const env = checkEnvironment(folder);
   const startedAt=Date.now(),limit=Math.min(args.timeoutMs,context.deadline-startedAt),maxOutputBytes=262144;
   if(limit<=0||fs.existsSync(directory+'.cancel'))throw Error('Analysis expired or cancelled before process startup; no check executed');
   let stdout=Buffer.alloc(0),stderr=Buffer.alloc(0),outputBytes=0,stopReason=null,spawnError=null;
   const nodeArgs=selection?['--permission','--allow-fs-read='+selection.sourceDirectory,'--allow-fs-read='+root,'--allow-fs-write='+root,snapshot,selection.sourceDirectory]:['--permission','--allow-fs-read=*','--allow-fs-write=*',snapshot];
   // Stay in the invocation process group so host cancellation also owns this
   // process. Node permission mode denies ordinary child-process/worker APIs.
-  const executable = context.codexSubscription ? '/usr/local/bin/codex' : process.execPath;
-  const argv = context.codexSubscription
-    ? ['sandbox', '--', process.execPath, ...nodeArgs]
-    : nodeArgs;
-  if (context.codexSubscription) env.CODEX_HOME = '/run/bug-rca-codex';
-  const child=cp.spawn(executable,argv,{cwd:root,env,stdio:['ignore','pipe','pipe'],windowsHide:true,detached:false});
+  const child=cp.spawn(process.execPath,nodeArgs,{cwd:root,env,stdio:['ignore','pipe','pipe'],windowsHide:true,detached:false});
   const stop=reason=>{
     if(stopReason)return;stopReason=reason;
     child.kill('SIGKILL');
@@ -482,41 +487,6 @@ const scopedMcpTools = new Set([
   'get_review_evidence',
   'submit_evidence_review',
 ].map(name => 'mcp__rca_context__' + name));
-const scopedCollaborationTools = new Set([
-  'Agent',
-  'Task',
-  'SendMessage',
-  'TeamCreate',
-  'TeamDelete',
-  'TaskCreate',
-  'TaskUpdate',
-  'TaskList',
-  'TaskGet',
-  'TaskStop',
-  'TaskOutput',
-  'ListAgents',
-  'TodoWrite',
-]);
-const codexCollaborationTools = new Set([
-  'spawnAgent', 'sendInput', 'resumeAgent', 'wait', 'closeAgent',
-]);
-
-function nativeCollaborationProvider(name, input) {
-  if (input != null && (
-    typeof input !== 'object' || Array.isArray(input) ||
-    ['command', 'file_path', 'path', 'url', 'query'].some(key => Object.hasOwn(input, key))
-  ))
-    return;
-  if (scopedCollaborationTools.has(name)) return 'claude';
-  if (codexCollaborationTools.has(name) &&
-      typeof input?.senderThreadId === 'string' && Array.isArray(input.receiverThreadIds))
-    return 'codex';
-  if (/^(Start|Interact with|Interrupt|Complete) subagent /.test(name ?? '') &&
-      typeof input?.agentThreadId === 'string' && typeof input.agentPath === 'string' &&
-      ['started', 'interacted', 'interrupted', 'completed'].includes(input.activityKind))
-    return 'codex';
-}
-
 function scopedToolDecision(context, directory, name, input) {
   if (!context.executionPolicy?.policy?.testSelection) return { allowed: true };
   if (
@@ -539,7 +509,7 @@ function scopedToolDecision(context, directory, name, input) {
         if (error.code === 'ENOENT') return { allowed: true };
       }
     }
-  } else if (nativeCollaborationProvider(name, input)) {
+  } else if (collaboration(name, input)) {
     return { allowed: true };
   }
   return { allowed: false, reason: 'Use check_test_selection and run_tests with an approved plan. Scoped runs allow Read/Grep/Glob, evidence-file edits, native collaboration and approved RCA MCP tools.' };
@@ -556,4 +526,4 @@ function auditAcpxScope({ context, directory, calls }) {
   }
   return { complete: true, checked: calls.length };
 }
-module.exports = { tools, handle, readRecord, verifyReceiptRecord, recordInventory, renderExecutionReceipts, isExecutionPolicySnapshot, selectedPlan, nativeCollaborationProvider, scopedToolDecision, auditAcpxScope };
+module.exports = { checkEnvironment, tools, handle, readRecord, verifyReceiptRecord, recordInventory, renderExecutionReceipts, isExecutionPolicySnapshot, selectedPlan, scopedToolDecision, auditAcpxScope };

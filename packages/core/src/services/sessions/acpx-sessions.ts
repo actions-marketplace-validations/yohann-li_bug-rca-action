@@ -221,7 +221,6 @@ export function runAcpxSessions(
     materials?: AnalysisMaterials;
     repoVersions: { repoKey: string; baseSha: string }[];
     maxToolCalls?: number;
-    claudeEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   },
 ) {
   const analysisId = currentBugRcaTrace()?.analysisId ?? randomUUID();
@@ -243,7 +242,6 @@ export function runAcpxSessions(
       executionPolicy,
       projectProfiles,
       materials: request.materials ? materials : undefined,
-      claudeEffort: request.claudeEffort,
       taskDocuments: buildBugRcaTaskDocuments(),
     },
     (row) => {

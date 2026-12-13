@@ -11,7 +11,6 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
@@ -26,12 +25,7 @@ import type {
   SandboxState,
 } from '../analysis/runtime.types';
 import type { RcaConfigPort, RcaGitPort } from '../contracts/ports';
-import {
-  codexAuthMode,
-  codexEffort,
-  providerSettings,
-  validateProviderUrl,
-} from '../runtime/provider-config.cjs';
+import { agentEnvironment } from '../runtime/provider-config.cjs';
 import { prepareFixedProject } from '../runtime/project-isolation.cjs';
 import { CollectionFailure, collectionFailure } from './collection-failure';
 import {
@@ -58,8 +52,6 @@ const loadRuntime = createRequire(__filename);
 const noGitHooks =
   'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null');
 const invocationId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const subscriptionError =
-  'Codex subscription requires local Linux Docker and the official Codex ACP adapter.';
 const supportedPlatforms = new Set<NodeJS.Platform>([
   'linux',
   'win32',
@@ -136,8 +128,6 @@ export class LocalProcessSandboxRunner implements SandboxRunner, RunnerBackend {
     private readonly workDir: string,
     deps: { platform?: NodeJS.Platform; processTree?: ProcessTree } = {},
   ) {
-    if (this.config.get('BUG_RCA_CODEX_SUBSCRIPTION') !== undefined)
-      throw Error(subscriptionError);
     this.platform = deps.platform ?? process.platform;
     if (!supportedPlatforms.has(this.platform))
       throw Error(
@@ -146,74 +136,6 @@ export class LocalProcessSandboxRunner implements SandboxRunner, RunnerBackend {
     this.processTree =
       deps.processTree ??
       (loadRuntime('../runtime/sandbox-process-tree.cjs') as ProcessTree);
-  }
-
-  private modelEnv(): NodeJS.ProcessEnv {
-    const { agent, apiKey, baseUrl, model } = providerSettings(
-      this.config.get<string>('BUG_RCA_AGENT'),
-    );
-    const authMode = codexAuthMode(
-      this.config.get<string>('BUG_RCA_CODEX_AUTH'),
-    );
-    const env: NodeJS.ProcessEnv = { BUG_RCA_AGENT: agent };
-    const adapter = this.config.get<string>('BUG_RCA_ACP_AGENT_COMMAND');
-    if (adapter !== undefined) env.BUG_RCA_ACP_AGENT_COMMAND = adapter;
-    if (authMode === 'local') {
-      if (agent !== 'codex')
-        throw Error('Local Codex login requires BUG_RCA_AGENT=codex.');
-      env.BUG_RCA_CODEX_AUTH = 'local';
-      const configuredModel = this.config.get<string>(model);
-      if (configuredModel !== undefined && configuredModel !== '') {
-        if (!configuredModel.trim() || /[\r\n\0]/.test(configuredModel))
-          throw Error(
-            'Configure ' +
-              model +
-              ' in createAnalyzer config for the local-process backend.',
-          );
-        env[model] = configuredModel.trim();
-      }
-      const effort = codexEffort(
-        this.config.get<string>('BUG_RCA_CODEX_EFFORT'),
-      );
-      if (effort) env.BUG_RCA_CODEX_EFFORT = effort;
-      const codexPath = this.config.get<string>('BUG_RCA_CODEX_PATH');
-      if (codexPath !== undefined) {
-        if (!codexPath.trim() || /[\r\n\0]/.test(codexPath))
-          throw Error(
-            'Invalid BUG_RCA_CODEX_PATH in createAnalyzer config for the local-process backend.',
-          );
-        env.BUG_RCA_CODEX_PATH = codexPath.trim();
-      }
-      const codexHome =
-        this.config.get<string>('BUG_RCA_CODEX_HOME')?.trim() ||
-        process.env.CODEX_HOME?.trim() ||
-        path.join(homedir(), '.codex');
-      if (/[\r\n\0]/.test(codexHome))
-        throw Error(
-          'Invalid BUG_RCA_CODEX_HOME in createAnalyzer config for the local-process backend.',
-        );
-      env.BUG_RCA_CODEX_HOME = codexHome;
-      env.CODEX_HOME = codexHome;
-      return env;
-    }
-    for (const key of [apiKey, baseUrl, model]) {
-      const value = this.config.get<string>(key);
-      if (!value?.trim() || /[\r\n\0]/.test(value))
-        throw Error(
-          'Configure ' +
-            key +
-            ' in createAnalyzer config for the local-process backend.',
-        );
-      env[key] = value;
-    }
-    validateProviderUrl(env[baseUrl], baseUrl);
-    if (agent === 'codex') {
-      const effort = codexEffort(
-        this.config.get<string>('BUG_RCA_CODEX_EFFORT'),
-      );
-      if (effort) env.BUG_RCA_CODEX_EFFORT = effort;
-    }
-    return env;
   }
 
   async create(request: SandboxCreateRequest): Promise<SandboxHandle> {
@@ -230,7 +152,10 @@ export class LocalProcessSandboxRunner implements SandboxRunner, RunnerBackend {
       throw Error(
         'Invalid local sandbox analysis ID, repository, fixed SHA or TTL.',
       );
-    const modelEnv = this.modelEnv();
+    const agentEnv = agentEnvironment(
+      this.config.get<string>('BUG_RCA_AGENT'),
+      this.config.get<string>('BUG_RCA_ACP_AGENT_COMMAND'),
+    );
     const root = path.join(this.workDir, 'local-runs');
     await mkdir(root, { recursive: true, mode: 0o700 });
     const directory = path.join(await realpath(root), analysisId);
@@ -330,7 +255,7 @@ export class LocalProcessSandboxRunner implements SandboxRunner, RunnerBackend {
       const projectPath = this.config.get<string>('BUG_RCA_PROJECT_PATH');
       const invoker = new LocalProcessInvoker(workspaceDir, transportRoot, {
         ...env,
-        ...modelEnv,
+        ...agentEnv,
         ...(projectPath ? { BUG_RCA_LOCAL_PROJECT: '1' } : {}),
       });
       const runner = await probeRunner(invoker, 15_000);

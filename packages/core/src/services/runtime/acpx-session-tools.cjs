@@ -2,64 +2,10 @@ const fs = require('node:fs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { bounded, digest, RunFailure } = require('./acpx-session-shared.cjs');
 
-function mcpInputName(input) {
-  if (['rca_context', 'playwright'].includes(input?.server) &&
-      typeof input.tool === 'string' && Object.hasOwn(input, 'arguments') &&
-      Object.keys(input).every((key) => ['server', 'tool', 'arguments'].includes(key)))
-    return `mcp__${input.server}__${input.tool}`;
-}
-
-function toolName(event) {
-  const { title = '', kind, rawInput } = event;
-  const metaName = event._meta?.claudeCode?.toolName;
-  const explicit = event.name || (typeof metaName === 'string' ? metaName.trim() : undefined);
-  const mcp = /^(rca_context|playwright): ([a-z_]+)$/.exec(title);
-  if (mcp && rawInput?.server === mcp[1] && rawInput.tool === mcp[2]) {
-    const name = 'mcp__' + mcp[1] + '__' + mcp[2];
-    if ((!kind || kind === 'execute' || kind === 'other') &&
-        (!explicit || explicit === name) && mcpInputName(rawInput) === name)
-      return name;
-  }
-  if (kind === 'execute' || title === 'Bash' || explicit === 'Bash') return 'Bash';
-  if (title === 'PowerShell' || explicit === 'PowerShell') return 'PowerShell';
-  if (explicit === 'Write' || explicit === 'Edit') return explicit;
-  if (title === 'Write' || title === 'Edit') return title;
-  if (['delete', 'move', 'fetch'].includes(kind)) return 'Unmanaged ' + kind;
-  if (kind === 'edit') {
-    if (/^Write(?: |$)/.test(title)) return 'Write';
-    if (/^Edit(?: |$)/.test(title) &&
-        (title !== 'Edit notebook' || rawInput?.file_path)) return 'Edit';
-    return 'Unmanaged edit';
-  }
-  if (/^mcp\./.test(title)) return title;
-  if (explicit) return explicit;
-  if (kind === 'read' && /^Read(?: |$)/.test(title)) return 'Read';
-  if (kind === 'search' && /^grep(?: |$)/.test(title)) return 'Grep';
-  if (kind === 'search' && /^Find(?: |$)/.test(title)) return 'Glob';
-  // Streamed updates can change the display title as arguments arrive.
-  if (event.tag === 'tool_call_update') return undefined;
-  // acpx can omit Claude's metadata and deliver only the adapter's display title.
-  if (kind === 'think') {
-    if (typeof rawInput?.description === 'string' &&
-        typeof rawInput.prompt === 'string' &&
-        (title === rawInput.description || title.startsWith(rawInput.description + ' (')))
-      return 'Agent';
-    if (/^Update TODOs(?:$|: )/.test(title)) return 'TodoWrite';
-    if (/^Create task(?:$|: )/.test(title)) return 'TaskCreate';
-    if (/^Update task(?:$|: )/.test(title)) return 'TaskUpdate';
-    if (title === 'List tasks') return 'TaskList';
-  }
-  return title === 'tool call' ? undefined : title;
-}
-
-function toolInput(event, name = toolName(event)) {
-  const input = event.rawInput;
-  return name && name === mcpInputName(input) ? input.arguments : input;
-}
+const { toolName, toolInput } = require('./adapter-events.cjs');
 
 function createToolEvents({
   analysis,
-  config,
   dir,
   task,
   executionEvidence,
@@ -105,10 +51,16 @@ function createToolEvents({
         call.observedRejected ||= !executionEvidence.scopedToolDecision(
           analysis.context, dir, name, call.observedInput,
         ).allowed;
-        if (config.strictScopedTools && call.observedRejected) {
+        // A pending request can still be denied by scopedPermission.
+        const awaitingPermission = call.status === 'pending' && !call.permissionObserved;
+        if (
+          (call.observedRejected || call.permissionRejected) &&
+          !awaitingPermission &&
+          !['failed', 'cancelled'].includes(call.status)
+        ) {
           rejectRun(
             'acpx_execution_failed',
-            'Codex ACP attempted a tool outside the scoped RCA interface',
+            'ACP agent attempted a tool outside the scoped RCA interface',
           );
           check();
         }
@@ -195,15 +147,9 @@ function createToolEvents({
       }
       const mcpName = observed?.observedName;
       const correlated = mcpName?.startsWith('mcp__rca_context__');
-      const tool = {
-        ...raw.toolCall,
-        ...(correlated
-          ? { name: mcpName, kind: undefined, rawInput: observed.observedInput }
-          : {
-              name:
-                raw.toolCall.name ?? raw.toolCall._meta?.claudeCode?.toolName,
-            }),
-      };
+      const tool = correlated
+        ? { ...raw.toolCall, name: mcpName, kind: undefined, rawInput: observed.observedInput }
+        : raw.toolCall;
       const name = toolName(tool);
       const call = applyTool(tool, entry, turnId, true);
       const requested = executionEvidence.scopedToolDecision(
@@ -221,9 +167,8 @@ function createToolEvents({
         turnId,
         toolCallId: call.id,
         name,
-        ...(config.strictScopedTools
-          ? { mcpApproval, correlated: !!correlated }
-          : {}),
+        mcpApproval,
+        correlated: !!correlated,
         ...decision,
       });
       return { outcome: decision.allowed ? 'allow_once' : 'reject_once' };
@@ -235,4 +180,4 @@ function createToolEvents({
   return { calls, applyTool, saveProfileReads, scopedPermission };
 }
 
-module.exports = { toolName, toolInput, createToolEvents };
+module.exports = { createToolEvents };
