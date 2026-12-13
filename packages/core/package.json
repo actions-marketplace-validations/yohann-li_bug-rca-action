@@ -1,0 +1,55 @@
+{
+  "name": "@bug-rca/core",
+  "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "Run a Bug RCA investigation and archive the ACP evidence.",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./archive": {
+      "types": "./dist/archive.d.ts",
+      "default": "./dist/archive.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/clean-dist.cjs && tsc -p tsconfig.build.json --incremental false && node scripts/copy-assets.cjs",
+    "prepack": "npm run build",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" && node scripts/check-runtime.cjs",
+    "test": "node --experimental-vm-modules -e \"require('jest').run(process.argv.slice(1))\" -- --runInBand"
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "latest",
+    "@agentclientprotocol/codex-acp": "latest",
+    "@anthropic-ai/claude-agent-sdk": "latest",
+    "@openai/codex": "latest",
+    "acpx": "latest",
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@modelcontextprotocol/sdk": "latest",
+    "@playwright/mcp": "0.0.83",
+    "@types/jest": "30.0.0",
+    "@types/node": "24.13.3",
+    "eslint": "9.39.5",
+    "eslint-config-prettier": "10.1.8",
+    "eslint-plugin-prettier": "5.5.6",
+    "globals": "17.12.0",
+    "jest": "30.5.1",
+    "prettier": "3.9.6",
+    "ts-jest": "29.4.12",
+    "ts-node": "10.9.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.69.0"
+  }
+}

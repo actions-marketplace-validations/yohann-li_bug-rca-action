@@ -1,0 +1,16 @@
+name: Project CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/project-runtime
+      - uses: yohann-li/bug-rca-action/github-action/reproduce@v2.0.0

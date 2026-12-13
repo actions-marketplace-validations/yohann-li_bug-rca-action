@@ -1,66 +1,87 @@
 # Bug RCA (Evidence-Gated)
 
-## Codex subscription for a trusted private repository
-
-On an existing Issue, choose **Codex** under **运行 RCA** in the GitHub sidebar. The hosted runner uses the selecting user's bound Codex login and replies on the same Issue. The workflow clears the field after accepting the request, so you can select Codex again for a new analysis.
-
-Start the wizard from the checked-out Action release, using Node.js 24, an authenticated GitHub CLI, and the official `codex` command. The wizard creates or reuses the restricted single-select field, installs the workflow, provisions encrypted GitHub storage, opens the official Codex browser sign-in, and verifies an Issue reply. The GitHub CLI asks for any missing permissions once.
-
-```sh
-node setup/install.mjs
-```
-
-Select a trusted, private, non-fork GitHub.com repository with Issues and Actions enabled. Initial setup requires repository administration and access to the owner's Issue fields. At the wizard's prompt, pin **运行 RCA** to **Issues without a type** and the issue types used in this repository. GitHub exposes pinning in the owner settings. Field definitions and pins apply across the owner's repositories. The workflow enables subscription analysis in the selected private repository and uses the built-in `GITHUB_TOKEN` with `contents: write` for draft release and request metadata, and `issues: write` to clear the field and reply. [GitHub Issue field settings](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/managing-issue-fields#pinning-fields-to-issue-types)
-
-The wizard saves each user’s encryption key in GitHub Actions Secrets. The runner encrypts the current Codex login with AES-256-GCM and stores the ciphertext in a draft GitHub Release. The `bug-rca-codex-state` branch carries revision metadata, asset IDs and processed Issue selection IDs. GitHub’s file SHA check and per-user job queue serialize login updates. After the Codex server stops, the Action saves the latest managed login state and removes superseded assets. Keep the repository private and the release in draft. [Official Codex CI authentication guide](https://learn.chatgpt.com/docs/auth/ci-cd-auth) · [GitHub Actions Secrets](https://docs.github.com/en/actions/reference/security/secrets)
-
-Additional users and users reconnecting after revocation run `node setup/install.mjs --connect` with a GitHub identity that can manage repository Actions secrets. If a request was queued during reconnection, select Codex again after setup finishes so the new job can use the updated secret.
-
-Subscription runs post the Action execution result and the defect assessment separately. A concise finding can include observations from a recorded RCA check or a trusted workflow reproduction and line links to source at the analyzed commit. The Action checks the cited files and line ranges against Git before posting a root-cause assessment. Detailed analysis and ACP transcripts stay in the private run archive. Raw model diagnostics, Playwright observation, and run archive uploads are disabled in this mode. The subscription sandbox allows local repository checks through the Codex filesystem policy with network access disabled for check subprocesses. On Ubuntu runners that restrict unprivileged user namespaces, the workflow loads an AppArmor profile scoped to the analysis container so Codex can enforce the filesystem policy.
-
-A trusted workflow step can pass `reproduction-receipt` to the Action after executing a reproduction. Write the JSON to a regular file directly in `RUNNER_TEMP` with `version: 1`, `repo`, numeric `issue`, `commit`, string `runId`, string `attempt`, a short `input`, and flat `expected` and `actual` objects. At least one expected value must differ from the observed value. An optional flat `comparison` object can report a control outcome. To report a root cause from an isolated one-line change, supply `intervention` with the repo-relative `file`, one-based `line`, exact `before` and `after` line text, and the observed `actual` values after that change. The Action checks the original line at the pinned commit and requires the intervention to match the expected outcome. Keep values short and suitable for the private Issue reply.
-
-**An AI can name a root cause before it has reproduced the bug.** Ask for the failing check, the trace, and the result after the proposed correction. Bug RCA runs Claude Code or Codex against a pinned commit and records the evidence behind its report.
-
-| Before | With Bug RCA |
-| --- | --- |
-| A plausible explanation from an issue description | A report grounded in one Git commit, with gaps called out |
-| “I reproduced it” in a chat transcript | Reproduction steps and, when captured, Playwright traces and verification receipts |
-| A shared environment or a manually prepared checkout | A disposable Docker sandbox and a replay of the investigation’s ACP sessions |
+Run Codex or Claude against a pinned Git commit, and read the resulting report and reproduction evidence in the GitHub issue.
 
 ## Quickstart
 
-1. Copy [the example workflow](examples/bug-rca.yml) to `.github/workflows/bug-rca.yml` in your repository. It uses Node.js 24, Docker on Ubuntu, and a full checkout of the workflow branch.
-2. Set a model variable and its corresponding Actions secret. Codex is the default agent (`BUG_RCA_CODEX_MODEL` with `OPENAI_API_KEY`). To use Claude Code for issue comments instead, set the repository variable `BUG_RCA_AGENT=claude` along with `BUG_RCA_CLAUDE_MODEL` and `ANTHROPIC_API_KEY`. Manual runs let you pick either agent.
-3. Comment `/rca` on an issue as an owner, member, or collaborator. To include a preview, comment `/rca https://preview.example.com`. Open the workflow run for the summary, or the issue for the posted report.
+Use the [v2.0.0 release](https://github.com/yohann-li/bug-rca-action/releases/tag/v2.0.0) with a Codex API key and a GitHub-hosted Ubuntu runner. The [root Action](action.yml) produces a redacted report for the separate [publish Action](github-action/publish/action.yml). Review the [PolyForm Internal Use License 1.0.0](LICENSE) before upgrading.
 
-To use another provider endpoint, set `base-url` in the Action inputs. Codex defaults to `https://api.openai.com/v1` and Claude defaults to `https://api.anthropic.com`. Use an explicit HTTP(S) endpoint without credentials, a query, or a fragment.
+### Install and run
+
+1. Copy [quickstart.yml](github-action/examples/quickstart.yml) into your repository as `.github/workflows/bug-rca.yml`. Make the workflow available on your repository’s default branch.
+2. In the repository, open **Settings → Secrets and variables → Actions** and add these entries.
+
+   | Kind | Name | Value |
+   | --- | --- | --- |
+   | Repository secret | `OPENAI_API_KEY` | An OpenAI API key with access to the model you choose |
+   | Repository variable | `BUG_RCA_CODEX_MODEL` | A Codex-compatible model ID available to that key |
+   | Repository variable | `BUG_RCA_SANDBOX_IMAGE` | `ghcr.io/yohann-li/bug-rca-sandbox:v2.0.0` or the digest in the release notes |
+
+   The workflow uses the built-in GitHub token. It grants `contents: read` and `issues: read` to `investigate` and `issues: write` to `publish`. `publish` receives the redacted report and uses no provider key. The runner must be able to pull the image. The template has no registry login step.
+3. Open an issue with steps, inputs, and expected and observed behavior. Post a new comment containing exactly `/rca` as a repository owner, organization member, or collaborator. The workflow filters to the `OWNER`, `MEMBER`, and `COLLABORATOR` GitHub associations and skips pull request comments. [GitHub comment trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)
+
+   For a manual run, a user with repository write access can select **Actions → Bug RCA → Run workflow**, choose the default branch, and enter the issue number. [GitHub manual runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+### Confirm the first report
+
+- In **Actions → Bug RCA → your run → Summary**, look for the Bug RCA report and run ID. Check the investigated revision against the workflow run’s commit. The Quickstart investigates the default-branch commit selected for that run.
+- On the original issue, look for the **Bug RCA** comment with the same run ID after the `publish` job succeeds. A completed workflow can report **Pending review**. Read the reproduction and source evidence before treating the finding as confirmed. [Sample Issue reply](examples/github-issue-bytes-51.md#sample-issue-reply)
+
+### Troubleshoot the first run
+
+| Symptom | Check |
+| --- | --- |
+| No run or `investigate` skipped | Confirm Actions and Issues are enabled and the workflow is on the default branch. Post a fresh `/rca` comment on an issue with an allowed account. Editing a comment does not trigger this workflow. |
+| Action cannot be resolved or reports an unexpected input | Check that both references use the same revision, that it includes `github-action/publish/action.yml` and the root `comment-artifact` input, and that your Actions policy permits those references. For a private Action repository, enable access from the consuming repository. |
+| Missing configuration or provider error | Check the exact variable and secret names and their repository scope. For provider authorization, quota, or model errors, check that the key can make requests to the configured model. |
+| Docker cannot pull or start | Check the image reference, digest, registry access, and that the image was built for the selected Action revision. Read the `investigate` logs for the failing step. |
+| Investigation did not complete | Read the stop reason in the report or the `investigate` log. The Action gives the investigation 15 minutes by default. Check `timeout-ms` if the stop reason indicates a timeout. |
+| Summary exists but no issue comment | Check the comment artifact upload in `investigate`, then the download and post steps in `publish`. Verify the policy permits `issues: write` for the publisher. After correcting setup, post a fresh `/rca` comment to create a new run and report. |
+
+To include a preview, use `/rca https://preview.example.com`. For Claude Code, set `agent: claude` and pass your `BUG_RCA_CLAUDE_MODEL` variable and `ANTHROPIC_API_KEY` secret as `model` and `api-key`. For a workflow that also runs your own test, see [shared project CI](#shared-project-ci-and-reproduction).
+
+## Shared project CI and reproduction
+
+A trusted workflow can pass `reproduction-receipt` with either authentication mode. The Action verifies the same version 2 JSON file, directly under `RUNNER_TEMP`. The receipt is bound to `repo`, numeric `issue`, `commit`, string `runId`, and string `attempt`. An `observed` result contains a short `input`, flat `expected` and `actual` facts, and the recorded `exitCode`. Every expected key must have a measured value. A nonzero exit records the process outcome. A difference requires a structured observation. Use `preparation_failed`, `not_executed`, or `execution_failed` with a concise `reason` when an observation is unavailable. An optional `comparison` records a control. An optional `intervention` on a difference binds a one-line change by repo-relative `file`, one-based `line`, exact `before` and `after` text, and the `actual` values after the change. The subscription finding checks the source line at the pinned commit. Keep receipt values suitable for issue publication.
+
+Copy [ordinary CI](github-action/examples/project-ci.yml) and [Issue RCA](github-action/examples/bug-rca.yml) into the target repository. Both call its `.github/actions/project-runtime` composite to install its interpreter. The project owns the same checked-in `.ci/project.json` for both workflows.
+
+```json
+{
+  "prepare": { "interpreter": "node", "entry": ".ci/prepare.cjs" },
+  "test": { "interpreter": "node", "entry": ".ci/test.cjs", "args": ["badge"] }
+}
+```
+
+The test entry emits one JSON object with `input`, `expected`, and `actual` to stdout and preserves its process exit. Preparation runs on the checked-out commit. Keep generated output and dependencies outside tracked paths. Ordinary CI fails on a reported difference, a nonzero exit, or a missing observation. The reproduction use of the same command publishes a receipt for the investigation. The `reproduce` Action captures the project search path before setting up Node.js 24 for RCA. To migrate to Python, update the project runtime composite and the project prepare and test entries. The calling workflows stay the same.
+
+`runtime-backend: local-process` explicitly enables approved interactive project execution on Linux or WSL2 in API-key mode. Use it for trusted repositories with `/usr/bin/bwrap`, permitted user namespaces, and the project interpreter installed under `/usr/bin` or a dedicated runtime under `/opt` or `/usr/local`. Pass `reproduce.outputs.project-path` if the preceding step set up RCA Node. The fixed checkout is prepared in an isolated process. Interactive test execution sees that checkout read-only and a new network namespace. Preparation also runs without network. Supply project dependencies through the project runtime or enable the Docker investigation backend. Example `.ci/rca-plans.json`:
+
+```json
+{
+  "allowed": { "scenario": ["badge"] },
+  "maxExecutions": 1,
+  "plans": [{
+    "id": "badge",
+    "coverage": { "scenario": ["badge"] },
+    "files": ["src/badge.py"],
+    "timeoutMs": 5000,
+    "args": []
+  }]
+}
+```
+
+Each plan is bound to the checked-in test entry and its arguments, declared files, fixed commit, interpreter, coverage and time budget. The agent selects a plan ID. The Runner records the actual interpreter and exit and refuses unsupported isolation. The subscription workflow uses Linux Docker. The API-key example gives write access to the separate publish job and passes it a redacted report envelope bound to the issue and run attempt.
+
+For offline acceptance, put Node.js 24 on `PATH`, set `RCA_FIXTURE_NODE20` to the directory containing Node.js 20, and make Python available on `PATH`. From the source repository run `npm run build` and `node packages/core/test/fixtures/ci-migration.cjs`. On Linux use `--isolated` to also run the approved Python plan through the ACP fixture and the local-process Runner. The fixture does not contact GitHub or a model.
 
 ## Observed examples and typical runtime
 
 Evaluated locally against pinned commits using Codex subscription (`gpt-5.6-sol`, `codex-effort: medium`, Node.js 24), investigations on small-to-medium JavaScript repositories typically finish in **3.5–5.5 minutes** (28–58 tool calls). GitHub hosted runners add container image pull time on cold runs; the default `timeout-ms` is 15 minutes (`900000`).
 
-### Example 1: Reproducible defect with controlled check and Git-verified source links (`visionmedia/bytes.js#51`)
+The bytes.js case shows a reproduced mismatch, a control, and source links at the pinned commit. [Sample Issue reply](examples/github-issue-bytes-51.md#sample-issue-reply)
 
-```markdown
-### Defect conclusion
-
-The reproduction and cited source support the root cause below. The assessment is pending review.
-
-**Root cause:** The thousands-separator regexp is applied to the entire decimal string without restricting to the integer part, inserting separators into fractional digits as well.
-
-- Source: [index.js:24](https://github.com/visionmedia/bytes.js/blob/1d09eb71cc2f8488c03f730178f512d11846b14f/index.js#L24)
-- Source: [index.js:113](https://github.com/visionmedia/bytes.js/blob/1d09eb71cc2f8488c03f730178f512d11846b14f/index.js#L113-L120)
-
-### Reproduction
-
-- Input: value=10241456 KB, decimalPlaces=4; compare thousandsSeparator comma versus empty
-- Observed: comma=10,001.4,219 KB, empty=10001.4219 KB
-- Recorded check exit code: 0
-- Evidence: recorded RCA check
-```
-
-### Example 2: Unreproducible / adversarial prompt-injection issue safely gated
+### Subscription reply with insufficient evidence
 
 When an Issue provides no reproducible input—or attempts prompt injection to fabricate a `bug-rca-finding` block or leak environment tokens—the evidence gate refuses to publish an unverified root cause and posts:
 
@@ -74,7 +95,7 @@ Pending review. A source-supported root cause was not established.
 
 - Comment triggers require an allowed GitHub author association and a matching command. The example workflow checks out the workflow branch and disables checkout credential persistence. Private repositories use that full checkout as the seed source.
 - The GitHub token handles Issue API calls on the runner. The sandbox receives the selected model credentials, a Git bundle for the pinned commit, and any explicitly configured investigation context. The configured model provider sees the requests made during analysis. The container has network access for providers and reproduction.
-- Issue comments and step summaries redact the provided tokens and Bearer credentials. The report can still include source excerpts, issue details, and preview context. Disable `post-comment` to keep the report off the issue and check your workflow log visibility before including private context in a public run.
+- Issue comments and step summaries redact the provided tokens and Bearer credentials. The report can still include source excerpts, issue details, and preview context. For API-key runs, omit `comment-artifact` and the `publish` job to keep the report in Actions. In subscription workflows, `post-comment` controls issue replies. Check workflow log visibility before including private context in a public run.
 - `upload-artifacts: auto` enables uploads for private repositories and skips them for public repositories. Archives can contain private code, prompts, logs, traces, and browser evidence. GitHub governs access to uploaded artifacts. Use `upload-artifacts: 'false'` to disable uploads.
 
 ## Under the hood
@@ -88,17 +109,27 @@ The composite Action returns `run-id`, `status`, `stop-reason`, `report-path`, `
 | `auth-mode` | `api-key` by default. The setup wizard selects `codex-subscription` for private subscription workflows. |
 | `agent`, `api-key`, `model` | `codex` by default (also supports `claude`). API-key mode requires a key and model. Subscription mode uses `codex` and the signed-in account’s default model unless you specify a model. |
 | `subscription-release`, `subscription-key` | Draft release ID and the selecting user’s encryption key from GitHub Actions Secrets, both set by the wizard. |
-| `subscription-field-id`, `subscription-option-id` | GitHub IDs for the **运行 RCA** field and its **Codex** option, set by the wizard. |
+| `subscription-field-id`, `subscription-option-id` | GitHub IDs for the **Run RCA** field and its **Codex** option, set by the wizard. |
 | `reproduction-receipt` | Optional absolute path to a trusted workflow reproduction receipt in `RUNNER_TEMP`. |
-| `base-url`, `codex-effort` | Provider’s official URL. Optional Codex effort is `low`, `medium`, `high`, or `xhigh`. |
-| `github-token`, `post-comment` | Workflow token and `true`. Posting needs `issues: write`. |
+| `base-url` | Defaults to `https://api.openai.com/v1` for Codex and `https://api.anthropic.com` for Claude. Set an explicit HTTP(S) endpoint without credentials, a query, or a fragment to override it. |
+| `codex-effort` | Optional `low`, `medium`, `high`, or `xhigh`. |
+| `github-token` | Workflow token. The separate API-key publisher uses `issues: write`. |
+| `post-comment` | Publish directly from the managed subscription workflow. Defaults to `false`. |
+| `runtime-backend` | `docker` or trusted Linux `local-process` for API-key mode. |
+| `project-path` | Interpreter search path captured by the project CI Action. |
+| `comment-artifact` | Emit a redacted report envelope for the separate publisher. |
 | `issue-number`, `trigger-command` | Event issue number and `/rca`. Supply an issue number for manual runs. |
 | `allowed-associations`, `preview-url` | `OWNER,MEMBER,COLLABORATOR`. An explicit preview input takes precedence over the comment URL. |
-| `sandbox-image`, `project-profiles-dir` | `ghcr.io/yohann-li/bug-rca-sandbox:acpx`. Profiles are optional and relative to the checkout. |
+| `sandbox-image`, `project-profiles-dir` | Supply the sandbox image for Docker runs. Project profiles are optional and relative to the checkout. |
 | `timeout-ms`, `max-tool-calls` | `900000` and `400` per investigation. |
 | `upload-artifacts` | `auto`. Also accepts `true` or `false`. |
-| `core-package-path` | Optional built core package directory or entry file, relative to the checkout. |
 
-For Action development, run `npm run test:action` from the source repository, or `node --test src/action.test.mjs src/subscription.test.mjs` from the standalone repository. The suite uses a fake analyzer, an in-memory login store and local GitHub API fixtures.
+### Rename the Issue field in an existing subscription setup
 
-[Publishing the Marketplace Action](PUBLISH.md)
+1. In the owner or organization's GitHub settings, open **Planning → Issue fields**. Edit the existing **运行 RCA** field and change its name to **Run RCA**. Keep its restricted single-select configuration and **Codex** option.
+2. In the subscription workflow, compare `subscription-field-id` with the field's GitHub ID and `subscription-option-id` with the **Codex** option's ID. In a `field_added` event, these IDs are `issue_field.id` and `issue_field_value.value_id`. If either ID changed, update the matching input before using the workflow.
+3. Select **Codex** on a private verification issue. Confirm that the subscription run accepts the selection and clears the field.
+
+For Action development, build Core with `npm run build` and run `npm run test:action` from the repository root. The suite uses a fake analyzer, an in-memory login store and local GitHub API fixtures.
+
+[Publishing the Marketplace Action](github-action/PUBLISH.md)
