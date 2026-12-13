@@ -6,13 +6,6 @@ import type {
   ExecutionPolicy,
 } from './analysis.types';
 
-export interface CodexSubscription {
-  auth: string;
-  receiveAuth: (auth: string) => void;
-  rejectAuth: () => void;
-  authUnavailable: () => void;
-}
-
 export interface SandboxCreateRequest {
   analysisId: string;
   repository: AnalysisRepository;
@@ -35,7 +28,7 @@ export interface SandboxSetupReport {
   runner?: {
     protocol: number;
     node: string;
-    agent: 'claude' | 'codex';
+    agent: string;
     adapter: 'official' | 'configured';
     dependencies: Record<string, string>;
     sha256: string;
@@ -92,7 +85,7 @@ export interface SandboxRunner {
   /** Idempotent cleanup accepts missing resources. */
   destroy(sandboxId: string): Promise<void>;
   /** Stop compute and persist a hold against automatic deletion while diagnostics remain unarchived. */
-  retainDiagnostics?(sandboxId: string): Promise<void | 'removed'>;
+  retainDiagnostics?(sandboxId: string): Promise<void>;
 }
 
 export interface AnalysisTarget {

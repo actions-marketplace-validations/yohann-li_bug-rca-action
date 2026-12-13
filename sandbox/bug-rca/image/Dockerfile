@@ -12,7 +12,7 @@ RUN test -n "$PLAYWRIGHT_MCP_VERSION" && test -n "$PLAYWRIGHT_VERSION" \
 
 RUN sed -i "s@http://deb.debian.org@${DEBIAN_MIRROR}@g" /etc/apt/sources.list.d/debian.sources \
  && apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update \
- && apt-get install -y --no-install-recommends git openssh-client netcat-openbsd ca-certificates curl jq procps ripgrep tini util-linux bubblewrap \
+ && apt-get install -y --no-install-recommends git openssh-client ca-certificates curl jq procps ripgrep tini util-linux bubblewrap \
  && rm -rf /var/lib/apt/lists/*
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
@@ -25,15 +25,10 @@ RUN test -n "$ACPX_REFRESH" \
       || { echo 'Missing ACPX_REFRESH: use build-remote.sh to refresh acpx dependencies' >&2; exit 1; }; \
     npm install --prefix /opt/rca/acpx --package-lock-only --save-exact --ignore-scripts --prefer-online \
       --no-audit --no-fund --fetch-timeout=60000 --fetch-retries=1 --cache /tmp/rca-acpx-npm-cache \
-      acpx@latest @agentclientprotocol/claude-agent-acp@latest @agentclientprotocol/codex-acp@latest \
-      @anthropic-ai/claude-code@latest @openai/codex@latest @modelcontextprotocol/sdk@latest \
+      acpx@latest @modelcontextprotocol/sdk@latest \
       "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
  && npm ci --prefix /opt/rca/acpx --no-audit --no-fund \
       --fetch-timeout=60000 --fetch-retries=1 --cache /tmp/rca-acpx-npm-cache \
- && ln -s /opt/rca/acpx/node_modules/.bin/claude /usr/local/bin/claude \
- && ln -s /opt/rca/acpx/node_modules/.bin/codex /usr/local/bin/codex \
- && codex --version \
- && claude --version \
  && node -e 'const path = require("node:path"); const mcp = require.resolve("@playwright/mcp", { paths: ["/opt/rca/acpx"] }); const browser = require.resolve("playwright/package.json", { paths: [path.dirname(mcp)] }); if (require(browser).version !== process.argv[1]) throw Error("Playwright MCP and Chromium installer use different Playwright versions");' "$PLAYWRIGHT_VERSION" \
  && { test "$RCA_INSTALL_CHROMIUM" = 0 || /opt/rca/acpx/node_modules/.bin/playwright install --with-deps chromium; } \
  && chmod -R a+rX /opt/rca/acpx \

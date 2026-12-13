@@ -3,12 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "latest",
-    "@agentclientprotocol/codex-acp": "latest",
-    "@anthropic-ai/claude-code": "latest",
     "@modelcontextprotocol/sdk": "latest",
-    "@openai/codex": "latest",
-    "acpx": "latest",
-    "ws": "8.23.1"
+    "acpx": "latest"
   }
 }

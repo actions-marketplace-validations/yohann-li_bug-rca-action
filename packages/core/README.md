@@ -19,7 +19,7 @@ npm install ./bug-rca-core-0.1.0.tgz
 
 ## Run an investigation
 
-Save this as `investigate.mjs`. Replace the sample Git URL, branch, full commit SHA, and bug details. Set the Claude API key, base URL, and model in the shell. Set `BUG_RCA_DOCKER_HOST` for Docker over SSH, or set `BUG_RCA_DOCKER_MODE=local` for local Docker. Build the sandbox image before running the script.
+Save this as `investigate.mjs`. Replace the sample Git URL, branch, full commit SHA, and bug details. For a trusted checkout, install and authenticate your chosen acpx agent first.
 
 ```js
 import { createAnalyzer } from '@bug-rca/core'
@@ -27,11 +27,8 @@ import { createAnalyzer } from '@bug-rca/core'
 const analyzer = createAnalyzer({
   archiveRoot: './rca-workspaces/runtime',
   config: {
-    BUG_RCA_DOCKER_MODE: process.env.BUG_RCA_DOCKER_MODE,
-    BUG_RCA_DOCKER_HOST: process.env.BUG_RCA_DOCKER_HOST,
-    BUG_RCA_CLAUDE_BASE_URL: process.env.BUG_RCA_CLAUDE_BASE_URL,
-    BUG_RCA_CLAUDE_MODEL: process.env.BUG_RCA_CLAUDE_MODEL,
-    BUG_RCA_CLAUDE_API_KEY: process.env.BUG_RCA_CLAUDE_API_KEY,
+    BUG_RCA_RUNTIME_BACKEND: 'local-process',
+    BUG_RCA_AGENT: process.env.BUG_RCA_AGENT,
   },
 })
 
@@ -67,8 +64,8 @@ Set `constraints` explicitly for your investigation. An empty list adds no restr
 ## Runtime and provider setup
 
 - The default Docker mode is `ssh`. It requires local Git and SSH and a Docker host set in `BUG_RCA_DOCKER_HOST`. Local mode uses the local Docker CLI. Both modes expect the `bug-rca-sandbox:acpx` image. See `sandbox/bug-rca/image/README.md` in the source repository for build instructions. Each run ships the library’s current runner with the Git bundle under the read-only `/seed/.rca-runner/` path.
-- The default provider is Claude. For Codex, pass `BUG_RCA_AGENT=codex` and supply `BUG_RCA_OPENAI_API_KEY`, `BUG_RCA_OPENAI_BASE_URL`, and `BUG_RCA_OPENAI_MODEL` in the analyzer’s `config`. Optionally set `BUG_RCA_CODEX_EFFORT` to `low`, `medium`, `high`, or `xhigh`. Official API base URLs are `https://api.anthropic.com` and `https://api.openai.com/v1`. Use an explicit HTTP(S) URL without credentials, a query, or a fragment.
-- For trusted projects on Linux or WSL2, set `BUG_RCA_RUNTIME_BACKEND=local-process` in `config`, supply the selected provider’s API settings, and install its latest ACP adapter. You can also pass a trusted adapter command through `BUG_RCA_ACP_AGENT_COMMAND`. Each run gets its own worktree and subprocess environment. The local process runs as the host user. Claude’s controlled test mode also requires the Claude CLI on the host `PATH`. Codex subscription mode requires local Docker on Linux and the official ACP adapter.
+- Set `BUG_RCA_AGENT` explicitly for every run, including custom commands. Local runs use the host user’s privileges. Every agent and custom command receives an isolated home directory. Configure acpx or the agent to authenticate independently of the host login. Use Docker when native commands require OS-level isolation. Model selection defaults to the agent. Optional ACP overrides are `BUG_RCA_MODEL` and `BUG_RCA_SCREENSHOT_MODEL`. The package and base image supply acpx. Install the selected agent and provide authentication in the execution environment. See the [GitHub Action](../../github-action/README.md).
+- For an independently configured ACP adapter, supply `BUG_RCA_AGENT` and `BUG_RCA_ACP_AGENT_COMMAND` as an executable and arguments encoded in a JSON array. Keep credentials out of command arguments.
 - The sandbox defaults to 8 GiB of memory and 4 CPUs. Override those limits with `BUG_RCA_SANDBOX_MEMORY` and `BUG_RCA_SANDBOX_CPUS`. The startup checks default to 10 GiB of free disk space (`BUG_RCA_MIN_FREE_GB`) and 5 GiB of available memory.
 
 Callers can inject a sandbox and agent implementation by supplying a `runtime` that implements `AnalysisRuntime<Client>`. Screenshots and sandbox evidence use `Uint8Array`. To cancel, call `analyze(input, { signal })` with an abort signal.

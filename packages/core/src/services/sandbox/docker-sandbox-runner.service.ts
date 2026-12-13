@@ -25,7 +25,6 @@ import {
   summarizeGitError,
 } from '../../adapters/git-code.service';
 import {
-  type CodexSubscription,
   SandboxArtifacts,
   SandboxCollectLimits,
   SandboxCreateRequest,
@@ -36,11 +35,7 @@ import {
 } from '../analysis/runtime.types';
 import { SshRemoteError } from './ssh-remote';
 import type { DockerCommandRemote } from './docker-command-remote';
-import {
-  codexEffort,
-  providerSettings,
-  validateProviderUrl,
-} from '../runtime/provider-config.cjs';
+import { agentEnvironment } from '../runtime/provider-config.cjs';
 import { createUstarArchive } from './ustar';
 import { dockerRunnerDirectory, loadRuntimeAssets } from './runtime-assets';
 import {
@@ -56,12 +51,11 @@ import {
   frontendStateOf,
   frontendWarnings,
 } from './sandbox-artifacts';
-import { codexHome, seedCodex } from './codex-subscription';
 
 /**
  * Manage sandbox containers through SSH or the local Docker CLI.
  * - Manage only resources with the bug-rca- prefix and the devops.bug-rca.role=sandbox label. Never prune.
- * - Pass credentials through the env file and keep them out of process arguments.
+ * - Pass agent settings through the env file. Authentication belongs to the runtime.
  * - Default memory is 8 GiB for the sandbox and 64 MiB for the helper. Equal memory and swap limits disable swap.
  * - The ACP controller uses docker exec stdin and stdout without publishing an AI service port or tunnel.
  */
@@ -83,7 +77,6 @@ const BUNDLE_TIMEOUT_MS = 10 * 60_000;
 
 interface SandboxState$ {
   repoKeys: string[];
-  hasCodexAuth?: boolean;
 }
 
 export class SandboxError extends Error {}
@@ -115,6 +108,13 @@ async function startupStep<T>(
         : typeof code === 'number'
           ? 'command'
           : 'unknown');
+    if (operation === 'readiness' && error instanceof RunnerStartupError) {
+      kind = error.message.includes('acpx/runtime')
+        ? 'runtime'
+        : error.message.includes('ACP initialization')
+          ? 'adapter'
+          : 'protocol';
+    }
     if (kind === 'unknown' && operation.startsWith('git.'))
       kind = gitFailureKind(error);
     if (operation === 'docker.create' && remote) {
@@ -206,7 +206,6 @@ export class DockerSandboxRunner implements SandboxRunner {
     private readonly config: ConfigService,
     private readonly gitCode: GitCodeService,
     private readonly remote: DockerCommandRemote,
-    private readonly codexSubscription?: CodexSubscription,
   ) {}
 
   private get image(): string {
@@ -297,10 +296,10 @@ export class DockerSandboxRunner implements SandboxRunner {
         `Invalid sandbox TTL (${request.ttlMs}ms): must be at least 60 seconds`,
       );
     }
-    // Resolve credentials before creating resources so missing credentials leave nothing to clean up.
-    const llmEnv = await startupStep('configuration', () => {
+    // Validate the selected agent before creating resources.
+    const agentEnv = await startupStep('configuration', () => {
       resolveBugRcaResourceOwner(this.config, this.workspaceRoot);
-      return this.collectLlmEnv();
+      return this.collectAgentEnv();
     });
     const createArgs = await startupStep('configuration.resources', () =>
       this.sandboxCreateArgs(analysisId),
@@ -318,7 +317,7 @@ export class DockerSandboxRunner implements SandboxRunner {
       const envFile = await startupStep('configuration.envFile', () =>
         this.buildEnvFile(
           { repoKey, baseSha, seedSha256: bundle.sha256, ttlSec },
-          llmEnv,
+          agentEnv,
         ),
       );
       await startupStep('docker.volume.create', () =>
@@ -350,24 +349,6 @@ export class DockerSandboxRunner implements SandboxRunner {
           );
         return ready;
       });
-      if (this.codexSubscription) {
-        await startupStep('codex.subscription', () =>
-          seedCodex(
-            this.remote,
-            sandboxId,
-            repoKey,
-            this.codexSubscription!,
-            () => {
-              state.hasCodexAuth = true;
-            },
-            this.config.get<string>('BUG_RCA_OPENAI_MODEL'),
-          ),
-        ).catch(() => {
-          throw new SandboxError(
-            'Codex subscription verification failed. Check model access or sign in again through the setup wizard.',
-          );
-        });
-      }
       return { sandboxId, workspaceDir: WORKSPACE_DIR, setup };
     } catch (error) {
       await this.destroy(sandboxId).catch(() =>
@@ -518,59 +499,14 @@ export class DockerSandboxRunner implements SandboxRunner {
   }
 
   /** ACP adapters receive explicitly configured provider settings. */
-  private collectLlmEnv(): Array<[string, string]> {
+  private collectAgentEnv(): Array<[string, string]> {
     try {
-      const { agent, apiKey, baseUrl, model } = providerSettings(
-        this.config.get<string>('BUG_RCA_AGENT'),
+      return Object.entries(
+        agentEnvironment(
+          this.config.get<string>('BUG_RCA_AGENT'),
+          this.config.get<string>('BUG_RCA_ACP_AGENT_COMMAND'),
+        ),
       );
-      if (this.codexSubscription) {
-        if (
-          agent !== 'codex' ||
-          !this.remote.isLocal ||
-          process.platform !== 'linux' ||
-          this.config.get<string>(apiKey) ||
-          this.config.get<string>(baseUrl) ||
-          this.config.get<string>('BUG_RCA_ACP_AGENT_COMMAND')
-        )
-          throw Error(
-            'Codex subscription requires local Linux Docker and the official Codex adapter.',
-          );
-        const configuredModel = this.config.get<string>(model)?.trim();
-        const effort = codexEffort(
-          this.config.get<string>('BUG_RCA_CODEX_EFFORT'),
-        );
-        return [
-          ['BUG_RCA_AGENT', agent],
-          ['BUG_RCA_CODEX_SUBSCRIPTION', '1'],
-          ['CODEX_HOME', codexHome],
-          ...(configuredModel
-            ? [[model, configuredModel] as [string, string]]
-            : []),
-          ...(effort
-            ? [['BUG_RCA_CODEX_EFFORT', effort] as [string, string]]
-            : []),
-        ];
-      }
-      const entries = [apiKey, baseUrl, model].map((name): [string, string] => {
-        const value = this.config.get<string>(name);
-        if (!value?.trim())
-          throw Error(
-            `Missing required sandbox model configuration (${name}): set ${name} in createAnalyzer config and retry`,
-          );
-        return [name, value];
-      });
-      validateProviderUrl(this.config.get<string>(baseUrl), baseUrl);
-      entries.unshift(['BUG_RCA_AGENT', agent]);
-      if (agent === 'codex') {
-        const effort = codexEffort(
-          this.config.get<string>('BUG_RCA_CODEX_EFFORT'),
-        );
-        if (effort) entries.push(['BUG_RCA_CODEX_EFFORT', effort]);
-      }
-      const adapter = this.config.get<string>('BUG_RCA_ACP_AGENT_COMMAND');
-      if (adapter !== undefined)
-        entries.push(['BUG_RCA_ACP_AGENT_COMMAND', adapter]);
-      return entries;
     } catch (error) {
       throw new SandboxError((error as Error).message);
     }
@@ -584,13 +520,13 @@ export class DockerSandboxRunner implements SandboxRunner {
       seedSha256: string;
       ttlSec: number;
     },
-    llmEnv: Array<[string, string]>,
+    agentEnv: Array<[string, string]>,
   ): Buffer {
     const entries: Array<[string, string]> = [
       ['RCA_REPOS', `${params.repoKey}:${params.baseSha}`],
       ['RCA_SEED_SHA256', params.seedSha256],
       ['RCA_TTL_SEC', String(params.ttlSec)],
-      ...llmEnv,
+      ...agentEnv,
     ];
     for (const [name, value] of entries) {
       if (/[\r\n\0]/.test(value)) {
@@ -714,12 +650,6 @@ export class DockerSandboxRunner implements SandboxRunner {
       '/tmp:rw,size=1g',
       '--tmpfs',
       '/home/node:rw,size=512m,uid=1000,gid=1000',
-      ...(this.codexSubscription
-        ? [
-            '--tmpfs',
-            `${codexHome}:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000,size=64m`,
-          ]
-        : []),
       '--mount',
       `type=volume,src=bug-rca-seed-${analysisId},dst=/seed,readonly`,
       '--mount',
@@ -736,17 +666,6 @@ export class DockerSandboxRunner implements SandboxRunner {
       '1g',
       '--security-opt',
       'no-new-privileges',
-      ...(this.codexSubscription
-        ? [
-            '--security-opt',
-            'seccomp=unconfined',
-            '--security-opt',
-            this.config.get<string>('BUG_RCA_CODEX_APPARMOR_PROFILE') ===
-            'bug-rca-codex'
-              ? 'apparmor=bug-rca-codex'
-              : 'apparmor=unconfined',
-          ]
-        : []),
       '--env-file',
       '/dev/stdin',
       this.image,
@@ -780,7 +699,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     }
   }
 
-  /** Check container state, wait for setup.json to report ready, then verify the pinned Claude Code executable. */
+  /** Check container state, wait for setup.json to report ready, then verify the installed ACP adapter. */
   private async waitReady(sandboxId: string): Promise<SandboxSetupReport> {
     const deadline =
       Date.now() + this.numberConfig('BUG_RCA_SETUP_TIMEOUT_MS', 600_000);
@@ -1159,13 +1078,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     };
   }
 
-  async retainDiagnostics(sandboxId: string): Promise<void | 'removed'> {
-    if (this.codexSubscription) {
-      // Do not retain a credentialed container. Its login is returned before
-      // removal even when some private diagnostics could not be collected.
-      await this.destroy(sandboxId);
-      return 'removed';
-    }
+  async retainDiagnostics(sandboxId: string): Promise<void> {
     const analysisId = analysisIdOf(sandboxId);
     const directory = path.join(this.workspaceRoot, 'retained-diagnostics');
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -1187,27 +1100,6 @@ export class DockerSandboxRunner implements SandboxRunner {
 
   async destroy(sandboxId: string): Promise<void> {
     const analysisId = analysisIdOf(sandboxId);
-    if (this.codexSubscription && this.sandboxes.get(sandboxId)?.hasCodexAuth) {
-      delete this.sandboxes.get(sandboxId)!.hasCodexAuth;
-      try {
-        const { stdout } = await this.docker(
-          [
-            'exec',
-            sandboxId,
-            '/bin/sh',
-            '-ec',
-            'if [ -f "$CODEX_HOME/app-server.pid" ]; then pid=$(cat "$CODEX_HOME/app-server.pid"); kill -TERM "$pid" 2>/dev/null || true; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; fi; test ! -f "$CODEX_HOME/auth-rejected"; cat "$CODEX_HOME/auth.json"',
-          ],
-          {
-            timeoutMs: 15_000,
-            maxBuffer: 64 * 1024,
-          },
-        );
-        this.codexSubscription.receiveAuth(stdout);
-      } catch {
-        this.codexSubscription.authUnavailable();
-      }
-    }
     await this.removeTolerant([
       'rm',
       '-f',

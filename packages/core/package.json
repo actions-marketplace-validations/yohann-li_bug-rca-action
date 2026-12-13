@@ -28,10 +28,6 @@
     "test": "node --experimental-vm-modules -e \"require('jest').run(process.argv.slice(1))\" -- --runInBand"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "latest",
-    "@agentclientprotocol/codex-acp": "latest",
-    "@anthropic-ai/claude-agent-sdk": "latest",
-    "@openai/codex": "latest",
     "acpx": "latest",
     "zod": "4.5.4"
   },

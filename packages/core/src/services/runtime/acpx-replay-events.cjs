@@ -1,5 +1,5 @@
 const { iso, matches, uuid } = require('./acpx-session-shared.cjs');
-const { toolName, toolInput } = require('./acpx-session-tools.cjs');
+const { toolName, toolInput, collaboration } = require('./adapter-events.cjs');
 
 const knownTools = new Set([
   'Read',
@@ -11,8 +11,16 @@ const knownTools = new Set([
 ]);
 const toolStatuses = new Set(['pending', 'in_progress', 'completed', 'failed']);
 
+// Adapter metadata is a display hint only. It cannot authorize a tool.
+function displayHint(meta) {
+  if (!meta || typeof meta !== 'object') return;
+  const hints = new Set(Object.values(meta).map((value) => value?.toolName)
+    .filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim()));
+  if (hints.size === 1) return hints.values().next().value;
+}
+
 // Only lifecycle metadata crosses the replay boundary. Keep full values in diagnostics.
-function createReplayEvents(emit, nativeCollaborationProvider) {
+function createReplayEvents(emit) {
   const turns = new Map();
   const publish = (kind, details) => emit({
     type: 'sessions.replay',
@@ -48,19 +56,20 @@ function createReplayEvents(emit, nativeCollaborationProvider) {
       const tool = existing?.tool ?? turn.tools.size + 1;
       const name = toolName(event) ?? existing?.name;
       const input = toolInput(event, name);
-      const provider = nativeCollaborationProvider?.(name, input);
+      const hint = displayHint(event._meta);
+      const activity = collaboration(name, input) ??
+        (!knownTools.has(name) && !name?.startsWith('mcp__') && collaboration(hint, input));
       const title =
         (existing?.title !== 'Tool' ? existing?.title : undefined) ??
         (knownTools.has(name) ? name
-          : provider ? 'Agent'
+          : activity ? 'Agent'
           : name?.startsWith('mcp__rca_context__') ? 'rca_context'
-          : name?.startsWith('mcp__playwright__') ? 'Playwright' : 'Tool');
+          : name?.startsWith('mcp__playwright__') ? 'Playwright'
+          : knownTools.has(hint) ? hint : 'Tool');
       const agentIds = [];
-      if (title === 'Agent' && provider === 'codex') {
-        // The adapter can first report the receiving threads on an update.
-        const receivers = Array.isArray(input.receiverThreadIds) ? input.receiverThreadIds.slice(0, 256) : [];
-        const ids = [input.senderThreadId, input.agentThreadId, ...receivers];
-        for (const id of ids) {
+      if (title === 'Agent' && activity) {
+        // A later update may be the first event containing receiving threads.
+        for (const id of activity.threadIds) {
           if (turn.agentIds.size >= 256) break;
           if (id === sessionId || !matches(uuid, id) || turn.agentIds.has(id)) continue;
           turn.agentIds.add(id);

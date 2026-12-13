@@ -1,53 +1,77 @@
-const names = {
-  claude: 'BUG_RCA_CLAUDE',
-  codex: 'BUG_RCA_OPENAI',
-};
+const path = require('node:path');
+const { bounded } = require('./acpx-session-shared.cjs');
 
-function providerSettings(rawAgent) {
-  const agent = rawAgent?.trim() || 'claude';
-  if (!Object.hasOwn(names, agent))
-    throw Error('Invalid BUG_RCA_AGENT: set it to claude or codex.');
-  const prefix = names[agent];
+function validAgent(value) {
+  return (
+    typeof value === 'string' &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
+  );
+}
+
+function agentName(raw) {
+  const agent = typeof raw === 'string' && raw.trim();
+  if (!validAgent(agent))
+    throw Error('Invalid BUG_RCA_AGENT: specify an acpx agent name.');
+  return agent.toLowerCase();
+}
+
+function agentEnvironment(name, command) {
   return {
-    agent,
-    apiKey: prefix + '_API_KEY',
-    baseUrl: prefix + '_BASE_URL',
-    model: prefix + '_MODEL',
+    BUG_RCA_AGENT: agentName(name),
+    ...(command !== undefined && { BUG_RCA_ACP_AGENT_COMMAND: command }),
   };
 }
 
-function validateProviderUrl(raw, name) {
-  const value = raw?.trim();
-  if (!value)
-    throw Error(`Missing ${name}: configure the explicit model service URL.`);
-  let url;
-  try {
-    url = new URL(value);
-  } catch {}
-  if (
-    !/^https?:\/\//i.test(value) ||
-    !url ||
-    !['http:', 'https:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    /[?#\r\n\0]/.test(value)
-  )
-    throw Error(`Invalid ${name}: use an HTTP(S) URL without credentials, query or fragment.`);
-  return url;
+function isolatedHome(home) {
+  return { HOME: home, USERPROFILE: home };
 }
 
-function codexEffort(raw) {
-  const effort = raw?.trim();
-  if (effort && !['low', 'medium', 'high', 'xhigh'].includes(effort))
-    throw Error('Invalid BUG_RCA_CODEX_EFFORT: use low, medium, high or xhigh.');
-  return effort || undefined;
+function configuredAdapter(env, injectedAdapter) {
+  let adapter = injectedAdapter;
+  if (env.BUG_RCA_ACP_AGENT_COMMAND !== undefined) {
+    let configured;
+    try {
+      configured = JSON.parse(env.BUG_RCA_ACP_AGENT_COMMAND);
+    } catch {}
+    if (
+      !Array.isArray(configured) ||
+      !configured.length ||
+      !bounded(configured[0], 32768) ||
+      !configured.every(
+        (value) => typeof value === 'string' && !value.includes('\0'),
+      )
+    )
+      throw Error(
+        'BUG_RCA_ACP_AGENT_COMMAND must be a JSON array of strings starting with an executable',
+      );
+    adapter ??= configured;
+  }
+  return adapter;
 }
 
-function codexAuthMode(raw) {
-  const mode = raw?.trim() || 'api-key';
-  if (mode !== 'api-key' && mode !== 'local')
-    throw Error('Invalid BUG_RCA_CODEX_AUTH: set it to api-key or local.');
-  return mode;
+function provider(env, dir, { adapter: injectedAdapter, scoped = false } = {}) {
+  const agent = agentName(env.BUG_RCA_AGENT);
+  const adapter = configuredAdapter(env, injectedAdapter);
+  const stateDirectory = path.join(dir, 'agent-state');
+  return {
+    agent,
+    stateDirectory,
+    agentProcessEnv: isolatedHome(stateDirectory),
+    ...(adapter ? { adapter } : {}),
+    ...(scoped
+      ? {
+          inlineTaskGuidance: true,
+          scopeInstruction:
+            'Call the rca_context MCP get_context tool first for the task guidance. Use only rca_context tools and native collaboration to read evidence, coordinate the investigation as needed, and run approved follow-up checks.',
+        }
+      : {}),
+  };
 }
 
-module.exports = { providerSettings, validateProviderUrl, codexEffort, codexAuthMode };
+module.exports = {
+  agentName,
+  validAgent,
+  agentEnvironment,
+  isolatedHome,
+  provider,
+};

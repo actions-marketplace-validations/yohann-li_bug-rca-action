@@ -23,7 +23,6 @@ import {
   snapshotContentHash,
 } from '../archive/run-state';
 import type { RcaConfigPort } from '../contracts/ports';
-import { providerSettings } from '../runtime/provider-config.cjs';
 import { RunnerStartupError } from '../sandbox/sandbox-transport';
 import {
   receiptFile,
@@ -459,9 +458,6 @@ export class BugRcaAnalyzer<Client> implements Analyzer {
             ),
           );
         }
-        const provider = providerSettings(
-          this.config.get<string>('BUG_RCA_AGENT'),
-        );
         const target: AnalysisTarget = {
           signal: runSignal,
           repoVersions: analysis.repoVersions.map(({ repoKey, baseSha }) => ({
@@ -470,7 +466,7 @@ export class BugRcaAnalyzer<Client> implements Analyzer {
           })),
           sandboxId: handle.sandboxId,
           directory: handle.workspaceDir,
-          model: this.config.get<string>(provider.model)?.trim() || undefined,
+          model: this.config.get<string>('BUG_RCA_MODEL')?.trim() || undefined,
           timeoutMs: Math.max(1, deadline - Date.now()),
           transportIdleMs: this.positive('BUG_RCA_TRANSPORT_IDLE_MS', 60_000),
           recoveryTimeoutMs: this.positive(
@@ -486,11 +482,8 @@ export class BugRcaAnalyzer<Client> implements Analyzer {
           const describeTarget = {
             ...target,
             model:
-              provider.agent === 'codex'
-                ? target.model
-                : this.config
-                    .get<string>('BUG_RCA_CLAUDE_SCREENSHOT_MODEL')
-                    ?.trim() || target.model,
+              this.config.get<string>('BUG_RCA_SCREENSHOT_MODEL')?.trim() ||
+              target.model,
             timeoutMs: Math.min(
               this.positive('BUG_RCA_SCREENSHOT_TIMEOUT_MS', 180_000),
               deadline - Date.now(),
@@ -851,20 +844,11 @@ export class BugRcaAnalyzer<Client> implements Analyzer {
             );
           } else
             try {
-              const disposition = await runner.retainDiagnostics(
-                sandbox.sandboxId,
+              await runner.retainDiagnostics(sandbox.sandboxId);
+              trace?.event('diagnostics.retained');
+              analysis.warnings.push(
+                `Diagnostics transfer did not finish; sandbox ${sandbox.sandboxId} and its volumes were stopped and preserved; clean them up explicitly after confirming recovery`,
               );
-              if (disposition === 'removed') {
-                trace?.event('diagnostics.sandbox_removed');
-                analysis.warnings.push(
-                  'Diagnostics transfer did not finish; the temporary sandbox using subscription credentials was cleaned up.',
-                );
-              } else {
-                trace?.event('diagnostics.retained');
-                analysis.warnings.push(
-                  `Diagnostics transfer did not finish; sandbox ${sandbox.sandboxId} and its volumes were stopped and preserved; clean them up explicitly after confirming recovery`,
-                );
-              }
             } catch {
               trace?.event('diagnostics.retention_failed');
               analysis.warnings.push(

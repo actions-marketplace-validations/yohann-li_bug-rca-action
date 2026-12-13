@@ -1,13 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
-const {
-  provider,
-  resolveProviderCli,
-  resolveRuntime,
-} = require('./acpx-session-config.cjs');
+const { provider, isolatedHome } = require('./provider-config.cjs');
+const { resolveRuntime } = require('./acpx-session-config.cjs');
 
 const runnerProtocol = 1;
 
@@ -41,7 +38,7 @@ function runnerDigest() {
   return hash.digest('hex');
 }
 
-function initialize(adapter, workspace, config) {
+function initialize(adapter, workspace, launchEnv) {
   return new Promise((resolve) => {
     const grouped = process.platform !== 'win32';
     const baseEnv = Object.fromEntries(
@@ -59,25 +56,12 @@ function initialize(adapter, workspace, config) {
         .filter((key) => process.env[key] !== undefined)
         .map((key) => [key, process.env[key]]),
     );
-    const allowedAgentEnv = [
-      'CODEX_PATH',
-      'CLAUDE_CODE_EXECUTABLE',
-      'NO_BROWSER',
-      ...(config.localCodex ? ['CODEX_HOME'] : []),
-    ];
     const child = spawn(adapter[0], adapter.slice(1), {
       cwd: workspace,
       detached: grouped,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
-      env: {
-        ...baseEnv,
-        ...Object.fromEntries(
-          Object.entries(config.agentProcessEnv).filter(([key]) =>
-            allowedAgentEnv.includes(key),
-          ),
-        ),
-      },
+      env: { ...baseEnv, ...launchEnv },
     });
     let buffer = '';
     let supported = false;
@@ -109,6 +93,9 @@ function initialize(adapter, workspace, config) {
           const message = JSON.parse(line);
           if (message.jsonrpc === '2.0' && message.id === 1) {
             supported = message.result?.protocolVersion === 1;
+            // Let the Windows adapter close its app-server and SQLite handles
+            // before removing the temporary home. The deadline still applies.
+            if (!grouped) return child.stdin.end();
             return kill();
           }
         } catch {
@@ -136,10 +123,10 @@ async function probe(request, workspace, runtimeModulesDir) {
     return { ready: false, code: 'protocol' };
   if (!process.versions.node.startsWith('24.'))
     return { ready: false, code: 'node' };
-  let dependencies;
+  let dependencies, runtime;
   try {
     const entry = resolveRuntime(runtimeModulesDir);
-    const runtime = await import(pathToFileURL(entry).href);
+    runtime = await import(pathToFileURL(entry).href);
     if (
       ![
         'createAcpRuntime',
@@ -152,87 +139,32 @@ async function probe(request, workspace, runtimeModulesDir) {
   } catch {
     return { ready: false, code: 'acpx_runtime' };
   }
-  let config;
+  let config, probeHome;
   try {
-    config = provider(
-      process.env,
-      workspace,
-      {},
-      undefined,
-      undefined,
-      false,
-      runtimeModulesDir,
-    );
-    if (config.useDefault) {
-      const adapter = packageVersion(config.adapter[1]);
-      dependencies[adapter[0]] = adapter[1];
-      const cli = resolveProviderCli(config.agent, runtimeModulesDir, process.env);
-      const versionEnv = Object.fromEntries(
-        ['PATH', 'SystemRoot', 'ComSpec', 'PATHEXT', 'HOME', 'USERPROFILE']
-          .filter((key) => process.env[key] !== undefined)
-          .map((key) => [key, process.env[key]]),
-      );
-      const isWinBatch =
-        process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cli);
-      const result = execFileSync(
-        cli.endsWith('.js')
-          ? process.execPath
-          : isWinBatch
-            ? process.env.ComSpec || 'cmd.exe'
-            : cli,
-        cli.endsWith('.js')
-          ? [cli, '--version']
-          : isWinBatch
-            ? ['/d', '/s', '/c', cli, '--version']
-            : ['--version'],
-        {
-          cwd: workspace,
-          timeout: 4000,
-          killSignal: 'SIGKILL',
-          maxBuffer: 8192,
-          windowsHide: true,
-          env: versionEnv,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        },
-      );
-      const versionText = result.toString('utf8').trim();
-      if (!versionText) throw Error('Provider CLI version unavailable.');
-      if (config.agent === 'codex') {
-        let resolved;
-        try {
-          resolved = packageVersion(fs.realpathSync(cli));
-        } catch {}
-        const parsed = /\b(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)\b/.exec(
-          versionText,
-        )?.[1];
-        if (resolved && resolved[0] === '@openai/codex')
-          dependencies[resolved[0]] = resolved[1];
-        else if (parsed) dependencies['@openai/codex'] = parsed;
-        else if (resolved) dependencies[resolved[0]] = resolved[1];
-        else throw Error('Codex CLI version unavailable.');
-      } else {
-        const [cliName, cliVersion] = packageVersion(fs.realpathSync(cli));
-        dependencies[cliName] = cliVersion;
-      }
-      if (config.agent === 'claude') {
-        const sdk = require.resolve('@anthropic-ai/claude-agent-sdk', {
-          paths: [path.dirname(config.adapter[1])],
-        });
-        const [sdkName, sdkVersion] = packageVersion(sdk);
-        dependencies[sdkName] = sdkVersion;
-      }
+    config = provider(process.env, workspace);
+    let adapter = config.adapter;
+    if (!adapter) {
+      // Inspect the installed ACP entry without fetching packages or opening
+      // an authenticated session. Actual sessions use acpx's native registry.
+      const registry = runtime.createAgentRegistry();
+      const launch = registry.inspect(config.agent)?.launch;
+      if (launch?.kind !== 'installed') throw Error('ACP adapter unavailable.');
+      adapter = launch.argv;
     }
-    if (!(await initialize(config.adapter, workspace, config)))
+    probeHome = fs.mkdtempSync(path.join(workspace, '.rca-probe-'));
+    if (!(await initialize(adapter, workspace, isolatedHome(probeHome))))
       throw Error('ACP initialization failed.');
   } catch {
     return { ready: false, code: 'adapter' };
+  } finally {
+    if (probeHome) fs.rmSync(probeHome, { recursive: true, force: true, maxRetries: 3 });
   }
   return {
     ready: true,
     protocol: runnerProtocol,
     node: process.version,
     agent: config.agent,
-    adapter: config.useDefault ? 'official' : 'configured',
+    adapter: config.adapter ? 'configured' : 'official',
     dependencies,
     sha256: runnerDigest(),
   };

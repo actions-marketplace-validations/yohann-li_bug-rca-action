@@ -1,3 +1,4 @@
+import { validAgent } from '../runtime/provider-config.cjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SshRemoteError } from './ssh-remote';
 import type { DockerCommandRemote } from './docker-command-remote';
@@ -76,7 +77,7 @@ export async function probeRunner(
     protocol !== runnerProtocol ||
     typeof node !== 'string' ||
     !/^v24\.\d+\.\d+$/.test(node) ||
-    (agent !== 'claude' && agent !== 'codex') ||
+    !validAgent(agent) ||
     (adapter !== 'official' && adapter !== 'configured') ||
     typeof sha256 !== 'string' ||
     !/^[a-f0-9]{64}$/.test(sha256) ||

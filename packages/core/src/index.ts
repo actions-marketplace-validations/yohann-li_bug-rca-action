@@ -2,13 +2,9 @@ import path from 'node:path';
 import { GitCodeService } from './adapters/git-code.service';
 import { BugRcaAnalyzer } from './services/analysis/analyzer';
 import type { Analyzer } from './services/analysis/analysis.types';
-import type {
-  AnalysisRuntime,
-  CodexSubscription,
-} from './services/analysis/runtime.types';
+import type { AnalysisRuntime } from './services/analysis/runtime.types';
 import type { RcaConfigPort } from './services/contracts/ports';
 import { BugRcaAcpxService } from './services/investigation/acpx-agent.service';
-import { codexAuthMode } from './services/runtime/provider-config.cjs';
 import { DockerSandboxRunner } from './services/sandbox/docker-sandbox-runner.service';
 import { LocalProcessSandboxRunner } from './services/sandbox/local-process-sandbox-runner.service';
 import { createDockerRunnerBackend } from './services/sandbox/sandbox-transport';
@@ -41,7 +37,6 @@ export interface AnalyzerOptions<Client = unknown> {
   archiveRoot: string;
   config?: Readonly<Record<string, string | undefined>>;
   runtime?: AnalysisRuntime<Client>;
-  codexSubscription?: CodexSubscription;
 }
 
 export function createAnalyzer<Client>(
@@ -76,19 +71,6 @@ export function createAnalyzer<Client>(
     throw new Error(
       'Invalid BUG_RCA_RUNTIME_BACKEND: set it to docker or local-process.',
     );
-  const codexAuth = codexAuthMode(config.get<string>('BUG_RCA_CODEX_AUTH'));
-  if (codexAuth === 'local' && backend !== 'local-process')
-    throw new Error(
-      'Local Codex login requires BUG_RCA_RUNTIME_BACKEND=local-process and BUG_RCA_AGENT=codex.',
-    );
-  if (
-    backend === 'local-process' &&
-    (options.codexSubscription ||
-      config.get('BUG_RCA_CODEX_SUBSCRIPTION') !== undefined)
-  )
-    throw new Error(
-      'Codex subscription requires local Linux Docker and the official Codex ACP adapter.',
-    );
   if (options.runtime)
     return new BugRcaAnalyzer(archiveRoot, config, options.runtime);
   const git = new GitCodeService(path.join(workDir, 'gitcode'));
@@ -109,12 +91,7 @@ export function createAnalyzer<Client>(
       ? new LocalDockerRemote(config)
       : new SshRemote(config);
   return new BugRcaAnalyzer(archiveRoot, config, {
-    sandbox: new DockerSandboxRunner(
-      config,
-      git,
-      remote,
-      options.codexSubscription,
-    ),
+    sandbox: new DockerSandboxRunner(config, git, remote),
     agent: new BugRcaAcpxService(createDockerRunnerBackend(remote)),
   });
 }

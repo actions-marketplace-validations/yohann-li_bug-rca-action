@@ -1,4 +1,4 @@
-import { subscriptionWorkflow } from './github-event.mjs';
+import { workflowPath } from './github-event.mjs';
 
 export function redact(value, secrets = []) {
   let text = String(value ?? '');
@@ -11,22 +11,15 @@ export function redact(value, secrets = []) {
   return text.replace(/\bBearer[ \t]+[^\s"'<>`]+/gi, 'Bearer [REDACTED]');
 }
 
-const badges = {
-  success: '✅ Success',
-  failed: '❌ Failed',
-  cancelled: '⚪ Cancelled',
-  running: '🟡 Running',
-};
-
-const subscriptionStopHints = {
+const stopHints = {
   global_timeout:
     'The investigation reached the configured timeout before completing. Retry or increase `timeout-ms`.',
   tool_limit:
     'The investigation reached the configured tool-call budget before completing. Retry or increase `max-tool-calls`.',
   final_report_invalid:
-    'Codex stopped before submitting a complete structured evidence review (for example due to an upstream provider interruption). Select Codex again to retry.',
+    'The agent stopped before submitting a complete structured evidence review (for example due to an upstream provider interruption). post /rca again to retry.',
   acpx_execution_failed:
-    'The Codex ACP session exited unexpectedly before completion. Check the workflow run logs and select Codex again to retry.',
+    'The ACP session exited unexpectedly before completion. Check the workflow run logs and post /rca again to retry.',
 };
 
 function evidenceText(value) {
@@ -42,19 +35,10 @@ function evidenceFacts(facts, plain) {
     .join(', ');
 }
 
-export function formatSubscriptionComment({
-  repo,
-  env,
-  run,
-  failure,
-  finding,
-  selectionCleared,
-  credentialRefreshed,
-  secrets,
-}) {
+export function formatComment({ repo, env, run, finding, secrets }) {
   const project = `https://github.com/${repo}`;
   const runId = /^\d+$/.test(env.GITHUB_RUN_ID ?? '') ? env.GITHUB_RUN_ID : '';
-  const workflow = subscriptionWorkflow(repo, env);
+  const workflow = workflowPath(repo, env);
   const workflowLink =
     workflow && /^[a-f0-9]{40}$/.test(env.GITHUB_WORKFLOW_SHA ?? '')
       ? `[${workflow}](${project}/blob/${env.GITHUB_WORKFLOW_SHA}/${workflow})`
@@ -63,13 +47,13 @@ export function formatSubscriptionComment({
   const { reproduction, cause, workflowOutcome } = finding ?? {};
   const plain = (value) => evidenceText(redact(value, secrets));
   const execution = completed
-    ? 'The Bug RCA Action completed the Codex analysis.'
+    ? 'The Bug RCA Action completed the investigation.'
     : run?.status === 'cancelled'
-      ? 'Codex analysis was cancelled.'
-      : 'Codex analysis did not complete.';
+      ? 'The investigation was cancelled.'
+      : 'The investigation did not complete.';
   const stopHint =
-    !completed && !failure && run?.status !== 'cancelled'
-      ? subscriptionStopHints[run?.stopReason]
+    !completed && run?.status !== 'cancelled'
+      ? stopHints[run?.stopReason]
       : undefined;
   return redact(
     [
@@ -78,7 +62,7 @@ export function formatSubscriptionComment({
       '### Workflow result',
       '',
       `${execution}${runId ? ` [GitHub Actions run](${project}/actions/runs/${runId})` : ''}`,
-      ...(failure ? ['', failure.message] : stopHint ? ['', stopHint] : []),
+      ...(stopHint ? ['', stopHint] : []),
       '',
       '### Defect conclusion',
       '',
@@ -122,65 +106,18 @@ export function formatSubscriptionComment({
             `- Evidence: ${reproduction.origin === 'workflow' ? 'independent workflow reproduction' : 'recorded RCA check'}${runId ? ` · [GitHub Actions run](${project}/actions/runs/${runId})` : ''}.`,
           ]
         : []),
-      ...(workflowOutcome ? ['', `CI reproduction · ${plain(workflowOutcome)}`] : []),
+      ...(workflowOutcome
+        ? ['', `CI reproduction · ${plain(workflowOutcome)}`]
+        : []),
       '',
       '### Key evidence',
       '',
-      `- Entry point: ${workflowLink} → Bug RCA Action (Codex subscription). The result is posted back to this Issue.`,
-      selectionCleared
-        ? '- The Action cleared the Codex selection.'
-        : '- The Codex selection was already absent when the Action checked it.',
-      ...(typeof credentialRefreshed === 'boolean'
-        ? [
-            credentialRefreshed
-              ? '- Encrypted sign-in state was saved with refreshed credentials.'
-              : '- The existing Codex login was reused and its encrypted state saved.',
-          ]
+      `- Entry point: ${workflowLink} → Bug RCA Action. The result is posted back to this Issue.`,
+      ...(run?.id
+        ? [`- Investigation ID: ${run.id} · commit ${env.GITHUB_SHA}`]
         : []),
       ...(runId ? ['', `<!-- bug-rca-actions-run:${runId} -->`] : []),
     ].join('\n'),
     secrets,
   );
-}
-
-export function formatComment({
-  run,
-  report,
-  previewUrl,
-  shouldUploadArtifacts,
-  secrets,
-  workflowEvidence,
-}) {
-  const clean = (value) => redact(value, secrets);
-  const badge =
-    run.result?.verificationStatus === 'pending_review'
-      ? '🟡 Pending review'
-      : (badges[run.status] ?? '⚪ Unknown');
-  const context = [
-    '## Bug RCA',
-    '',
-    `**${badge}** · Run \`${run.id}\`${run.stopReason ? ` · ${run.stopReason}` : ''}`,
-    ...(previewUrl
-      ? [
-          '',
-          `Preview URL · <${previewUrl.replace(/[<>]/g, encodeURIComponent)}>`,
-        ]
-      : []),
-    '',
-  ].join('\n');
-  const details = clean(
-    [workflowEvidence, report ||
-      run.errorMessage ||
-      run.result?.reason ||
-      'No report was produced.'].filter(Boolean).join('\n\n'),
-  );
-  const privacy = shouldUploadArtifacts
-    ? 'The workflow is configured to upload the run archive. Artifact access follows the repository’s GitHub Actions permissions and visibility.'
-    : 'Artifact upload is disabled for this run.';
-  const footer = `\n\n${privacy}\n\n---\n_Generated by Bug RCA (Evidence-Gated)._`;
-  const body =
-    details.length > 58_000
-      ? details.slice(0, 58_000) + '\n\n_Report truncated._'
-      : details;
-  return clean(context) + '\n' + body + footer;
 }

@@ -13,7 +13,6 @@ export function loadRuntimeAssets() {
       .map(({ name }) => ({
         name: '.rca-runner/' + name,
         content: readFileSync(path.join(runtimeDirectory, name)),
-        mode: name === 'codex-app-server-bridge.cjs' ? 0o555 : 0o444,
       }));
     if (!assets.some(({ name }) => name === '.rca-runner/runner-cli.cjs'))
       throw Error('Missing runner-cli.cjs');

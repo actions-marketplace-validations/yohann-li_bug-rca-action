@@ -5,17 +5,15 @@ const { promisify } = require('node:util');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { iso, RunFailure } = require('./acpx-session-shared.cjs');
-const { readTask, provider, resolveRuntime } = require('./acpx-session-config.cjs');
+const { provider } = require('./provider-config.cjs');
+const { readTask, resolveRuntime } = require('./acpx-session-config.cjs');
 const { createReplayEvents } = require('./acpx-replay-events.cjs');
 const { prepareAnalysis } = require('./acpx-session-context.cjs');
 const { reportSource } = require('./acpx-session-report.cjs');
 const { createEvidenceReview } = require('./acpx-session-evidence.cjs');
-const {
-  toolName,
-  toolInput,
-  createToolEvents,
-} = require('./acpx-session-tools.cjs');
-const { agent, createSessionTurns } = require('./acpx-session-turns.cjs');
+const { toolName, toolInput } = require('./adapter-events.cjs');
+const { createToolEvents } = require('./acpx-session-tools.cjs');
+const { createSessionTurns } = require('./acpx-session-turns.cjs');
 const {
   listenControl,
   createControlDispatcher,
@@ -29,10 +27,10 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
   const { archiveScope } = task;
   const env = deps.env ?? process.env;
   const runtimeModulesDir = deps.runtimeModulesDir ?? request.runtimeModulesDir;
-  const config =
-    deps.agentConfig ??
-    provider(env, dir, diagnostic, deps.adapter, task.claudeEffort,
-      !screenshot && !!task.executionPolicy?.policy?.testSelection, runtimeModulesDir);
+  const config = provider(env, dir, {
+    adapter: deps.adapter,
+    scoped: !screenshot && !!task.executionPolicy?.policy?.testSelection,
+  });
   if (archiveScope)
     diagnostic.record({
       event: 'archive.scope',
@@ -47,11 +45,8 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
       JSON.stringify(data) + '\n',
       { mode: 0o600 },
     );
-  let executionEvidence;
   const replay = !screenshot && task.captureReplay === true
-    ? createReplayEvents(emit, (name, input) =>
-        executionEvidence?.nativeCollaborationProvider(name, input),
-      )
+    ? createReplayEvents(emit)
     : undefined;
   const record = (event, data) => {
     diagnostic.record({ event, data });
@@ -110,14 +105,15 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
       (await import(
         pathToFileURL(resolveRuntime(runtimeModulesDir)).href
       ));
+    fs.mkdirSync(config.stateDirectory, { mode: 0o700 });
     const common = {
       cwd: workspace,
       sessionStore: acpx.createFileSessionStore({
         stateDir: path.join(dir, 'acpx'),
       }),
-      agentRegistry: acpx.createAgentRegistry({
-        overrides: { [agent]: config.adapter },
-      }),
+      agentRegistry: config.adapter
+        ? acpx.createAgentRegistry({ overrides: { rca: config.adapter } })
+        : acpx.createAgentRegistry(),
       agentProcessEnv: {
         ...config.agentProcessEnv,
         BUG_RCA_INVOCATION_ID: task.invocationId,
@@ -195,9 +191,8 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
         task,
         diagnostic,
         config.inlineTaskGuidance,
-        config.subscription,
       );
-      executionEvidence = require('./execution-evidence.cjs');
+      const executionEvidence = require('./execution-evidence.cjs');
       const evidenceReference = require('./evidence-reference.cjs');
       evidence = createEvidenceReview({
         analysis,
@@ -211,7 +206,6 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
       const { calls, applyTool, saveProfileReads, scopedPermission } =
         createToolEvents({
           analysis,
-          config,
           dir,
           task,
           executionEvidence,
@@ -223,7 +217,6 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
         });
       const { begin, start } = createSessionTurns({
         ...turnOptions,
-        context: analysis.context,
         workspace,
         applyTool,
       });
@@ -241,20 +234,9 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
       diagnostic.addSecret?.(token);
       control = await listenControl(token, dispatcher.dispatch);
       const scoped = !!analysis.context.executionPolicy.policy.testSelection;
-      if (scoped && config.useDefault && config.agent === 'claude') {
-        const executable = path.join(dir, 'scoped-claude.sh');
-        const claude = config.agentProcessEnv.CLAUDE_CODE_EXECUTABLE;
-        fs.writeFileSync(
-          executable,
-          "#!/bin/sh\nexec '" + claude.replaceAll("'", "'\\''") + "' --disallowedTools Bash \"$@\"\n",
-          { flag: 'wx', mode: 0o500 },
-        );
-        common.agentProcessEnv.CLAUDE_CODE_EXECUTABLE = executable;
-      }
       runtime = acpx.createAcpRuntime({
         ...common,
         permissionMode: scoped ? 'approve-reads' : 'approve-all',
-        ...(config.subscription ? { fs: false, terminal: false } : {}),
         ...(scoped
           ? {
               fs: false,
@@ -402,7 +384,9 @@ async function runAcpxSessions(dir, request, diagnostic, deps = {}) {
   }
   if (failure) {
     const reason = failure.reason ?? 'acpx_execution_failed';
-    record('sessions.failure', { reason, message: failure.message });
+    record('sessions.failure', {
+      reason, message: failure.message,
+    });
     emit({
       type: screenshot ? 'screenshot.failure' : 'sessions.failure',
       reason,

@@ -1,68 +1,34 @@
 name: Bug RCA
-
 on:
   issue_comment:
     types: [created]
-  workflow_dispatch:
-    inputs:
-      issue-number:
-        description: Issue number
-        type: number
-        required: true
-
-permissions: {}
-
+permissions:
+  contents: read
+  issues: write
 jobs:
-  investigate:
+  rca:
     if: >-
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      (github.event_name == 'workflow_dispatch' ||
-      (!github.event.issue.pull_request &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
-      (github.event.comment.body == '/rca' || startsWith(github.event.comment.body, '/rca '))))
+      github.event.repository.private && !github.event.repository.fork &&
+      !github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      github.event.comment.body == '/rca' && github.run_attempt == '1' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      issues: read
-    outputs:
-      publish: ${{ steps.upload.outcome == 'success' }}
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Investigate with your provider key
-        uses: yohann-li/bug-rca-action@v2.0.0
-        id: rca
+      - run: git branch --force -- "$GITHUB_REF_NAME" "$GITHUB_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          issue-number: ${{ inputs.issue-number || github.event.issue.number }}
-          agent: codex
-          api-key: ${{ secrets.OPENAI_API_KEY }}
-          model: ${{ vars.BUG_RCA_CODEX_MODEL }}
-          sandbox-image: ${{ vars.BUG_RCA_SANDBOX_IMAGE }}
-          comment-artifact: 'true'
-          upload-artifacts: 'false'
-      - uses: actions/upload-artifact@v4
-        id: upload
-        if: ${{ steps.rca.outputs.comment-path != '' }}
+          node-version: '24'
+      - uses: yohann-li/bug-rca-action@v3.0.0
+        id: investigation
         with:
-          name: rca-issue-comment-${{ github.run_attempt }}
-          path: ${{ steps.rca.outputs.comment-path }}
-          if-no-files-found: error
-
-  publish:
-    needs: investigate
-    if: ${{ needs.investigate.outputs.publish == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: rca-issue-comment-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/rca-comment
-      - uses: yohann-li/bug-rca-action/github-action/publish@v2.0.0
-        with:
-          issue-number: ${{ inputs.issue-number || github.event.issue.number }}
-          comment-path: ${{ runner.temp }}/rca-comment/issue-comment.json
+          agent: ${{ vars.RCA_AGENT }}
+          sandbox-image: ${{ vars.RCA_IMAGE }}
+      - run: test "$STATUS" = success || test "$STATUS" = skipped
+        env:
+          STATUS: ${{ steps.investigation.outputs.status }}
