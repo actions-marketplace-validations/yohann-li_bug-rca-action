@@ -19,11 +19,11 @@ jobs:
       - name: Build and push the sandbox
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bug-rca-sandbox:acpx"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bug-rca-sandbox:v2.0.0"
           docker build \
             --build-arg "ACPX_REFRESH=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --build-arg PLAYWRIGHT_MCP_VERSION=0.0.83 \
             --build-arg PLAYWRIGHT_VERSION=1.64.0-alpha-1790635538000 \
             --tag "$image" \
-            sandbox-image
+            sandbox/bug-rca/image
           docker push "$image"

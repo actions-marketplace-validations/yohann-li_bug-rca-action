@@ -1,0 +1,45 @@
+name: "Bug RCA project CI"
+description: "Run the checked-in project preparation and test commands and optionally emit a workflow reproduction receipt."
+inputs:
+  issue-number:
+    description: "Issue number for a reproduction receipt. Leave empty for ordinary CI."
+    required: false
+  skip-reason:
+    description: "Optional trusted reason to emit a not-executed receipt for this Issue."
+    required: false
+  preparation-failed:
+    description: "Report a preceding project interpreter setup failure without starting the project commands."
+    required: false
+outputs:
+  project-path:
+    description: "Project interpreter search path before RCA installs Node.js 24."
+    value: ${{ steps.project-runtime.outputs.path }}
+  receipt:
+    description: "Absolute receipt path from this job."
+    value: ${{ steps.project.outputs.receipt }}
+runs:
+  using: composite
+  steps:
+    - id: project-runtime
+      shell: bash
+      run: printf 'path=%s\n' "$PATH" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+    - name: Build Core from this Action revision
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../setup/build-core.sh"
+    - id: project
+      shell: bash
+      env:
+        RCA_PROJECT_PATH: ${{ steps.project-runtime.outputs.path }}
+        RCA_ISSUE_NUMBER: ${{ inputs.issue-number }}
+        RCA_PROJECT_SKIP_REASON: ${{ inputs.skip-reason }}
+        RCA_PROJECT_SETUP_FAILED: ${{ inputs.preparation-failed }}
+        RCA_PROJECT_CLI: ${{ github.action_path }}/../src/project-ci.mjs
+      run: |
+        if [[ -n "$RCA_ISSUE_NUMBER" ]]; then
+          node "$RCA_PROJECT_CLI" --receipt
+        else
+          node "$RCA_PROJECT_CLI"
+        fi

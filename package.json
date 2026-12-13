@@ -1,0 +1,23 @@
+{
+  "name": "bug-rca",
+  "version": "0.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "workspaces": [
+    "packages/core"
+  ],
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "test": "npm run test:sandbox && npm run test:action",
+    "test:sandbox": "node --test sandbox/bug-rca/image/build-remote.test.mjs sandbox/bug-rca/image/prepare-repo.test.mjs",
+    "test:action": "node --test github-action/src/action.test.mjs github-action/src/subscription.test.mjs",
+    "verify": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/codex-acp": "latest",
+    "@openai/codex": "latest"
+  }
+}

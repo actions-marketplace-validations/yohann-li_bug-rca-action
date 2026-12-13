@@ -1,0 +1,68 @@
+name: Bug RCA
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue-number:
+        description: Issue number
+        type: number
+        required: true
+
+permissions: {}
+
+jobs:
+  investigate:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+      (!github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      (github.event.comment.body == '/rca' || startsWith(github.event.comment.body, '/rca '))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      publish: ${{ steps.upload.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Investigate with your provider key
+        uses: yohann-li/bug-rca-action@v2.0.0
+        id: rca
+        with:
+          issue-number: ${{ inputs.issue-number || github.event.issue.number }}
+          agent: codex
+          api-key: ${{ secrets.OPENAI_API_KEY }}
+          model: ${{ vars.BUG_RCA_CODEX_MODEL }}
+          sandbox-image: ${{ vars.BUG_RCA_SANDBOX_IMAGE }}
+          comment-artifact: 'true'
+          upload-artifacts: 'false'
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: ${{ steps.rca.outputs.comment-path != '' }}
+        with:
+          name: rca-issue-comment-${{ github.run_attempt }}
+          path: ${{ steps.rca.outputs.comment-path }}
+          if-no-files-found: error
+
+  publish:
+    needs: investigate
+    if: ${{ needs.investigate.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rca-issue-comment-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rca-comment
+      - uses: yohann-li/bug-rca-action/github-action/publish@v2.0.0
+        with:
+          issue-number: ${{ inputs.issue-number || github.event.issue.number }}
+          comment-path: ${{ runner.temp }}/rca-comment/issue-comment.json

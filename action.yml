@@ -58,9 +58,15 @@ inputs:
     description: 'HTTP(S) preview URL to include in the investigation.'
     required: false
   sandbox-image:
-    description: 'Docker image with the RCA sandbox runtime.'
+    description: 'RCA sandbox image published in GHCR or built locally. Required for the Docker backend.'
     required: false
-    default: 'ghcr.io/yohann-li/bug-rca-sandbox:acpx'
+  runtime-backend:
+    description: 'docker or local-process. Select local-process only for a trusted Linux API-key workflow.'
+    required: false
+    default: 'docker'
+  project-path:
+    description: 'Interpreter search path captured by the project CI Action, when using local-process.'
+    required: false
   project-profiles-dir:
     description: 'Directory containing explicit project profiles, relative to the checkout.'
     required: false
@@ -77,12 +83,13 @@ inputs:
     required: false
     default: 'auto'
   post-comment:
-    description: 'Post a redacted report to the issue (true or false).'
+    description: 'Post the managed subscription result inside its credential workflow (true or false). API-key jobs use comment-artifact and the publish Action.'
     required: false
-    default: 'true'
-  core-package-path:
-    description: 'Built core package directory or entry file, relative to the checkout.'
+    default: 'false'
+  comment-artifact:
+    description: 'Produce an API-key report for a separate issue comment job.'
     required: false
+    default: 'false'
 outputs:
   credential-refreshed:
     description: 'Whether a subscription run saved refreshed Codex login state.'
@@ -111,13 +118,26 @@ outputs:
   skipped:
     description: 'Whether the Action skipped the event.'
     value: ${{ steps.rca.outputs.skipped }}
+  comment-path:
+    description: 'Path to the redacted issue comment envelope, if requested.'
+    value: ${{ steps.rca.outputs.comment-path }}
 runs:
   using: 'composite'
   steps:
+    - id: project-runtime
+      shell: bash
+      run: printf 'path=%s\n' "$PATH" >> "$GITHUB_OUTPUT"
+    - name: Set up the RCA runtime
+      uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - name: Build Core from this Action revision
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/github-action/setup/build-core.sh"
     - name: Run Bug RCA
       id: rca
       shell: bash
-      run: node "${{ github.action_path }}/src/main.mjs"
+      run: node "$GITHUB_ACTION_PATH/github-action/src/main.mjs"
       env:
         INPUT_AUTH_MODE: ${{ inputs.auth-mode }}
         INPUT_SUBSCRIPTION_RELEASE: ${{ inputs.subscription-release }}
@@ -136,12 +156,14 @@ runs:
         INPUT_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed-associations }}
         INPUT_PREVIEW_URL: ${{ inputs.preview-url }}
         INPUT_SANDBOX_IMAGE: ${{ inputs.sandbox-image }}
+        INPUT_RUNTIME_BACKEND: ${{ inputs.runtime-backend }}
+        INPUT_PROJECT_PATH: ${{ inputs.project-path || steps.project-runtime.outputs.path }}
         INPUT_PROJECT_PROFILES_DIR: ${{ inputs.project-profiles-dir }}
         INPUT_TIMEOUT_MS: ${{ inputs.timeout-ms }}
         INPUT_MAX_TOOL_CALLS: ${{ inputs.max-tool-calls }}
         INPUT_UPLOAD_ARTIFACTS: ${{ inputs.upload-artifacts }}
         INPUT_POST_COMMENT: ${{ inputs.post-comment }}
-        INPUT_CORE_PACKAGE_PATH: ${{ inputs.core-package-path }}
+        INPUT_COMMENT_ARTIFACT: ${{ inputs.comment-artifact }}
     - name: Upload Bug RCA artifacts
       if: ${{ always() && steps.rca.outputs.should-upload-artifacts == 'true' && steps.rca.outputs.skipped != 'true' }}
       uses: actions/upload-artifact@v4
